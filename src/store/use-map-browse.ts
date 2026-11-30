@@ -38,6 +38,7 @@ export type MapCameraRequest =
 type MapBrowseState = {
   /** 当前正在浏览详情抽屉的番剧，不直接改变地图范围。 */
   openedBangumiDetailsId: number | null;
+  isSearchReturnTransitionPending: boolean;
   /** 详情抽屉已在地图中应用的番剧范围，关闭详情时清除。 */
   filteredBangumiId: number | null;
   /** 当前在地图上展示弹窗的巡礼点。 */
@@ -82,6 +83,7 @@ function createMapCameraRequest(
 
 export const useMapBrowse = create<MapBrowseState>((set) => ({
   openedBangumiDetailsId: null,
+  isSearchReturnTransitionPending: false,
   filteredBangumiId: null,
   selectedMapPoint: null,
   nearbyMapLocation: null,

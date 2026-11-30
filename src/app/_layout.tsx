@@ -5,6 +5,7 @@ import { useUpdateTestReporter } from '@/hooks/use-update-test-reporter';
 import i18n, { resolveLanguagePreference } from '@/i18n';
 import { Sentry } from '@/services/sentry';
 import { useLanguagePreference } from '@/store/use-language-preference';
+import { useMapBrowse } from '@/store/use-map-browse';
 import { startMapDataRefreshLifecycle, useMapData } from '@/store/use-map-data';
 import { usePlans } from '@/store/use-plans';
 import { useThemePreference } from '@/store/use-theme-preference';
@@ -26,7 +27,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { lazy, Suspense, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AppState, useColorScheme } from 'react-native';
+import { AppState, Platform, useColorScheme } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { TamaguiProvider } from 'tamagui';
@@ -149,7 +150,30 @@ function RootLayout() {
                       orientation: 'portrait',
                     }}
                   >
-                    <Stack.Screen name="(tabs)" />
+                    <Stack.Screen
+                      name="(tabs)"
+                      listeners={({ navigation }) => ({
+                        transitionEnd: ({ data }) => {
+                          if (
+                            !data.closing &&
+                            navigation.isFocused() &&
+                            useMapBrowse.getState().isSearchReturnTransitionPending
+                          ) {
+                            useMapBrowse.setState({ isSearchReturnTransitionPending: false });
+                          }
+                        },
+                      })}
+                    />
+                    <Stack.Screen
+                      name="search"
+                      listeners={{
+                        focus: () => {
+                          if (Platform.OS === 'android') {
+                            useMapBrowse.setState({ isSearchReturnTransitionPending: true });
+                          }
+                        },
+                      }}
+                    />
                     <Stack.Screen
                       name="pilgrimage-records/index"
                       options={{ headerShown: true, headerTitleAlign: 'center', title: t('pilgrimageRecords') }}
