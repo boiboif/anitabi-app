@@ -207,7 +207,11 @@ function groupPoints(
   return groupPointsForDetails(points, getBangumiTitle(bangumi, language), unnamedCollectionLabel);
 }
 
-function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsDismiss: () => void) {
+function useBangumiDetailSheet(
+  requestedBangumi: Bangumi | undefined,
+  onDetailsDismiss: () => void,
+  isSearchReturnTransitionPending: boolean,
+) {
   const sheetRef = useRef<TrueSheet>(null);
   const flashListRef = useRef<FlashListRef<FlatItem>>(null);
   const isSheetPresentedRef = useRef(false);
@@ -235,7 +239,8 @@ function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsD
   const bangumiId = session.bangumi?.id;
 
   // Render uses the focus context; navigation.isFocused() can still read the previous state.
-  if (!session.bangumi && isRouteFocused && requestedBangumi) {
+  // On Android, the search exit animation can still be drawing when home regains focus.
+  if (!session.bangumi && isRouteFocused && !isSearchReturnTransitionPending && requestedBangumi) {
     setSession({ bangumi: requestedBangumi, key: session.key + 1 });
   }
 
@@ -397,6 +402,7 @@ function BangumiDetailSheet() {
   const { t, i18n } = useTranslation();
   const bangumis = useMapData((state) => state.data)?.data.bangumis;
   const openedBangumiDetailsId = useMapBrowse((state) => state.openedBangumiDetailsId);
+  const isSearchReturnTransitionPending = useMapBrowse((state) => state.isSearchReturnTransitionPending);
   const focusPointFromBangumiDetails = useMapBrowse((state) => state.focusPointFromBangumiDetails);
   const closeBangumiDetails = useMapBrowse((state) => state.closeBangumiDetails);
   const requestedBangumi = bangumis?.find((bangumi) => bangumi.id === openedBangumiDetailsId);
@@ -415,7 +421,7 @@ function BangumiDetailSheet() {
     shouldRenderSheet,
     sheetKey,
     sheetRef,
-  } = useBangumiDetailSheet(requestedBangumi, closeBangumiDetails);
+  } = useBangumiDetailSheet(requestedBangumi, closeBangumiDetails, isSearchReturnTransitionPending);
   const theme = useTheme();
   const sectionHeaderBackground = theme['color-2'].val;
   const sectionHeaderRippleColor = theme['color-5'].val;
