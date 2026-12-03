@@ -207,11 +207,7 @@ function groupPoints(
   return groupPointsForDetails(points, getBangumiTitle(bangumi, language), unnamedCollectionLabel);
 }
 
-function useBangumiDetailSheet(
-  requestedBangumi: Bangumi | undefined,
-  onDetailsDismiss: () => void,
-  isSearchReturnTransitionPending: boolean,
-) {
+function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsDismiss: () => void) {
   const sheetRef = useRef<TrueSheet>(null);
   const flashListRef = useRef<FlashListRef<FlatItem>>(null);
   const isSheetPresentedRef = useRef(false);
@@ -239,8 +235,7 @@ function useBangumiDetailSheet(
   const bangumiId = session.bangumi?.id;
 
   // Render uses the focus context; navigation.isFocused() can still read the previous state.
-  // On Android, the search exit animation can still be drawing when home regains focus.
-  if (!session.bangumi && isRouteFocused && !isSearchReturnTransitionPending && requestedBangumi) {
+  if (!session.bangumi && isRouteFocused && requestedBangumi) {
     setSession({ bangumi: requestedBangumi, key: session.key + 1 });
   }
 
@@ -275,8 +270,9 @@ function useBangumiDetailSheet(
   const isCurrentFocusedSession = () =>
     isCurrentSession() && navigation.isFocused() && useMapBrowse.getState().openedBangumiDetailsId === bangumiId;
 
-  // Close during native presentation on Android. On iOS, the onDidPresent
-  // handler rechecks route focus and selection before closing the session.
+  // Android v3 accepts dismiss as soon as native presentation starts. iOS v3
+  // rejects it until viewDidAppear; retain that platform's completion fallback.
+  // Never use lazy present(): its mount promise cannot be cancelled on blur.
   const dismissSheet = useCallback(() => {
     const canDismiss = isSheetPresentedRef.current || (Platform.OS !== 'ios' && isSheetPresentingRef.current);
     if (!canDismiss || isSheetDismissingRef.current) return;
@@ -402,7 +398,6 @@ function BangumiDetailSheet() {
   const { t, i18n } = useTranslation();
   const bangumis = useMapData((state) => state.data)?.data.bangumis;
   const openedBangumiDetailsId = useMapBrowse((state) => state.openedBangumiDetailsId);
-  const isSearchReturnTransitionPending = useMapBrowse((state) => state.isSearchReturnTransitionPending);
   const focusPointFromBangumiDetails = useMapBrowse((state) => state.focusPointFromBangumiDetails);
   const closeBangumiDetails = useMapBrowse((state) => state.closeBangumiDetails);
   const requestedBangumi = bangumis?.find((bangumi) => bangumi.id === openedBangumiDetailsId);
@@ -421,7 +416,7 @@ function BangumiDetailSheet() {
     shouldRenderSheet,
     sheetKey,
     sheetRef,
-  } = useBangumiDetailSheet(requestedBangumi, closeBangumiDetails, isSearchReturnTransitionPending);
+  } = useBangumiDetailSheet(requestedBangumi, closeBangumiDetails);
   const theme = useTheme();
   const sectionHeaderBackground = theme['color-2'].val;
   const sectionHeaderRippleColor = theme['color-5'].val;
@@ -673,7 +668,7 @@ function BangumiDetailSheet() {
     ],
   );
 
-  // The focused details session owns mount-to-present and its initial detent.
+  // Mount-to-present avoids TrueSheet's uncancellable lazy present() promise on route blur.
   if (!shouldRenderSheet) return null;
 
   const coverUri = buildImageUrl(selectedBangumi?.cover ?? '');
@@ -685,9 +680,9 @@ function BangumiDetailSheet() {
       initialDetentIndex={initialDetentIndex}
       initialDetentAnimated
       detents={BANGUMI_DETAIL_SHEET_DETENTS}
-      scrollableRef={flashListRef}
+      scrollable
       dimmed={false}
-      backgroundStyle={{ backgroundColor: theme['color-2'].val }}
+      backgroundColor={theme['color-2'].val}
       cornerRadius={9}
       grabberOptions={{ color: theme.primary.val, adaptive: false, topMargin: 12 }}
       onDidPresent={handleSheetPresent}
@@ -696,9 +691,9 @@ function BangumiDetailSheet() {
       onDidDismiss={handleSheetDismiss}
       onDidBlur={handleSheetBlur}
       onDetentChange={handleDetentChange}
-      style={{ flex: 1, paddingTop: 26 }}
+      style={{ paddingTop: 26 }}
     >
-      <GestureHandlerRootView style={{ flex: 1 }} onLayout={handleFlashListViewportLayout}>
+      <GestureHandlerRootView style={{ flexGrow: 1 }} onLayout={handleFlashListViewportLayout}>
         <View flex={1}>
           <FlashList
             ref={flashListRef}

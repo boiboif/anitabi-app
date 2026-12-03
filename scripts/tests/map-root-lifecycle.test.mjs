@@ -14,7 +14,7 @@ const compiled = ts.transpileModule(source, {
   },
 }).outputText;
 
-function createHarness(platform = 'android') {
+function createHarness() {
   const frames = [];
   const timers = [];
   const effects = [];
@@ -28,12 +28,7 @@ function createHarness(platform = 'android') {
     rejectSplash = reject;
   });
   const appState = { currentState: 'active' };
-  const screens = new Map();
-  const mapBrowseState = { isSearchReturnTransitionPending: false };
-  const jsx = (type, props) => {
-    if (type === 'Screen') screens.set(props.name, props);
-    return { type, props };
-  };
+  const jsx = (type, props) => ({ type, props });
   const modules = {
     '@/components/plan/plan-picker-provider': { default: 'PlanPickerProvider' },
     '@/hooks/use-app-update-manager': { AppUpdateManagerContext: { Provider: 'AppUpdateManagerProvider' } },
@@ -42,12 +37,6 @@ function createHarness(platform = 'android') {
     '@/i18n': { default: { changeLanguage() {} }, resolveLanguagePreference: () => 'en' },
     '@/services/sentry': { Sentry: { wrap: (component) => component, captureException() {} } },
     '@/store/use-language-preference': { useLanguagePreference: (select) => select({ preference: 'en' }) },
-    '@/store/use-map-browse': {
-      useMapBrowse: {
-        getState: () => mapBrowseState,
-        setState: (state) => Object.assign(mapBrowseState, state),
-      },
-    },
     '@/store/use-theme-preference': { useThemePreference: (select) => select({ preference: 'light' }) },
     '@/store/use-map-data': {
       useMapData: (select) => select({ initialize: () => events.push('map') }),
@@ -85,7 +74,7 @@ function createHarness(platform = 'android') {
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-i18next': { useTranslation: () => ({ t: (key, options) => options?.defaultValue ?? key }) },
-    'react-native': { AppState: appState, Platform: { OS: platform }, useColorScheme: () => 'light' },
+    'react-native': { AppState: appState, useColorScheme: () => 'light' },
     'react-native-gesture-handler': { GestureHandlerRootView: 'RootView' },
     'react-native-safe-area-context': { SafeAreaProvider: 'SafeAreaProvider' },
     tamagui: { TamaguiProvider: 'TamaguiProvider' },
@@ -107,8 +96,6 @@ function createHarness(platform = 'android') {
     timers,
     lifecycle,
     events,
-    screens,
-    mapBrowseState,
     layout: () => root.props.onLayout(),
     attach() {
       cleanups = effects.map((setup) => setup());
@@ -131,28 +118,6 @@ function createHarness(platform = 'android') {
     },
   };
 }
-
-test('Android search blocks sheet restoration until the focused root tabs finish appearing', () => {
-  const { screens, mapBrowseState } = createHarness();
-  let focused = false;
-  const tabs = screens.get('(tabs)').listeners({ navigation: { isFocused: () => focused } });
-
-  screens.get('search').listeners.focus();
-  assert.equal(mapBrowseState.isSearchReturnTransitionPending, true);
-  tabs.transitionEnd({ data: { closing: false } });
-  assert.equal(mapBrowseState.isSearchReturnTransitionPending, true);
-  focused = true;
-  tabs.transitionEnd({ data: { closing: true } });
-  assert.equal(mapBrowseState.isSearchReturnTransitionPending, true);
-  tabs.transitionEnd({ data: { closing: false } });
-  assert.equal(mapBrowseState.isSearchReturnTransitionPending, false);
-});
-
-test('iOS search leaves sheet restoration timing alone', () => {
-  const { screens, mapBrowseState } = createHarness('ios');
-  screens.get('search').listeners.focus();
-  assert.equal(mapBrowseState.isSearchReturnTransitionPending, false);
-});
 
 test('startup attaches lifecycle and defers map/cache initialization until splash hide, frame and timer', async () => {
   const harness = createHarness();

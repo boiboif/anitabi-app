@@ -1,10 +1,8 @@
-# TrueSheet v4 beta 升级暂缓
+# TrueSheet v4 升级暂缓
 
-2026 年 11 月 20 日，当前分支已按正式版 `4.1.2` 迁移，使用 Expo SDK 58 与 React Native `0.88.1`。该版本包含 iOS 视图复用的上游修复。新安装包使用 `-sdk58-truesheet4` runtime 后缀，与 TrueSheet v3 的安装包隔离 OTA 更新。[上游 #896](https://github.com/lodev09/react-native-true-sheet/pull/896)
+2026 年 12 月 3 日，开发分支 `iteration/1.0.0` 回到 TrueSheet `3.11.18`，v4 升级延后。`4.1.2` 的迁移和 Android 搜索返回处理保存在 `a42701d`。下次评估时，复测从搜索返回首页的黑区和番剧详情弹层恢复时机。[搜索返回问题的上游记录](https://github.com/lodev09/react-native-true-sheet/issues/1080)
 
-Android 快速返回闪退仍需用新版客户端真机复测。`4.1.2` 在关闭期间跳过部分布局尺寸更新，早期记录涉及的 JNI 状态读取路径仍存在。当前分支保留番剧详情已有的会话关闭保护。
-
-2026 年 10 月 10 日决定暂缓升级。当时的开发分支 `feature/v0.7.0-testing` 继续使用 TrueSheet `3.11.18`。迁移代码、技能更新和迁移说明保存到 `codex/truesheet-v4-migration`，待 v4 正式发布后复测原生问题。
+2026 年 10 月 10 日决定暂缓 beta 升级。当时的开发分支 `feature/v0.7.0-testing` 继续使用 TrueSheet `3.11.18`，迁移代码、技能更新和迁移说明保存在 `codex/truesheet-v4-migration`。
 
 ## 打开详情期间返回导致原生闪退
 
@@ -41,4 +39,4 @@ TrueSheetCoordinatorLayout.onLayout
 4. 真机检查打开立即返回、打开中连续返回、顶部关闭、正常滑动关闭、路由失焦及切换作品；对照 logcat，确认没有同类原生 NPE。
 5. 再执行迁移说明中的列表定位、吸顶、图片预览、键盘、安全区和 footer 验收。通过后才考虑合入；若正式版仍复现，继续暂缓，由用户决定下一步。
 
-完整迁移说明保存在迁移分支的 `docs/development/truesheet-v4-migration.md`。本记录不代表已向上游提交 issue，也不代表已安排自动监控发布。
+完整迁移说明保存在迁移分支的 `docs/development/truesheet-v4-migration.md`。
