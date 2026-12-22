@@ -288,7 +288,7 @@ test('Android close before native opening starts executes at will-present instea
   assert.equal(app.render().shouldRenderSheet, false);
 });
 
-test('route blur preserves selection, detent and scroll position for a new mount', () => {
+test('returning from search restores selection, detent and scroll as soon as home regains focus', () => {
   const app = createHarness();
   let opened = app.select(workA);
   opened.handleSheetPresent();
@@ -303,6 +303,8 @@ test('route blur preserves selection, detent and scroll position for a new mount
   assert.equal(app.render().shouldRenderSheet, false);
   assert.equal(app.openedId, workA.id);
   const reopened = app.focus(true);
+  assert.equal(reopened.shouldRenderSheet, true);
+  assert.equal(reopened.selectedBangumi, workA);
   assert.notEqual(reopened.sheetKey, opened.sheetKey);
   assert.equal(reopened.initialDetentIndex, 0);
   reopened.handleListLoad();
@@ -324,6 +326,33 @@ test('returning during dismissal reopens without clearing the preserved work', (
   opened.handleSheetDismiss();
   assert.equal(app.render().sheetKey, reopened.sheetKey);
   assert.equal(app.openedId, workA.id);
+});
+
+test('a different search result waits only for the old sheet dismissal and starts with fresh state', () => {
+  const app = createHarness();
+  const opened = app.select(workA);
+  opened.handleSheetPresent();
+  opened.handleDetentChange({ nativeEvent: { index: 0 } });
+  opened.handleListScroll({ nativeEvent: { contentOffset: { y: 275 } } });
+  const closing = app.focus(false);
+  app.select(workB);
+  assert.equal(app.focus(true).selectedBangumi, workA);
+  assert.equal(app.openedId, workB.id);
+
+  closing.handleSheetDismiss();
+  const reopened = app.render();
+  assert.equal(reopened.shouldRenderSheet, true);
+  assert.equal(reopened.selectedBangumi, workB);
+  assert.notEqual(reopened.sheetKey, opened.sheetKey);
+  assert.equal(reopened.initialDetentIndex, 1);
+  reopened.handleListLoad();
+  reopened.handleSheetPresent();
+  assert.deepEqual(app.restoredOffsets, []);
+  opened.handleSheetDismiss();
+  assert.equal(app.render().sheetKey, reopened.sheetKey);
+  assert.equal(app.openedId, workB.id);
+  assert.equal(app.dismissCalls, 1);
+  assert.equal(app.clearCalls, 0);
 });
 
 test('opening a different work waits for the old animation and rejects its stale events', () => {
@@ -371,7 +400,7 @@ test('Android route blur immediately closes during opening and retains the work'
   assert.equal(app.openedId, workA.id);
 });
 
-test('iOS v3 waits for did-present because native dismiss rejects in-flight presentation', () => {
+test('iOS defers an in-flight dismissal until did-present', () => {
   const app = createHarness('ios');
   const opened = app.select(workA);
   opened.handleSheetWillPresent();

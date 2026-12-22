@@ -180,9 +180,14 @@ for (const revision of ['abcdef', 'a'.repeat(41), 'not-a-commit', ' b2222222', '
   });
 }
 
-test('the SDK58 runtime is stable across native display/build versions and content revisions', () => {
-  const baseline = configFor();
+test('the SDK 58 runtime follows the base app version across production, preview and test builds', () => {
+  const baseline = configFor({ EXPO_UPDATE_CHANNEL: 'production' });
   assert.equal(baseline.runtimeVersion, `${baseline.version}-sdk58`);
+  const preview = configFor({
+    EXPO_UPDATE_CHANNEL: 'preview',
+    APP_NATIVE_VERSION: `${baseline.version}-preview.1`,
+  });
+  assert.equal(preview.runtimeVersion, baseline.runtimeVersion);
   const config = configFor({
     APP_VARIANT: 'test',
     APP_NATIVE_VERSION: '0.8.1',

@@ -1,6 +1,14 @@
-# TrueSheet v4 升级暂缓
+# TrueSheet v4 迁移与 Android 复测
 
-2026 年 12 月 3 日，开发分支 `iteration/1.0.0` 回到 TrueSheet `3.11.18`，v4 升级延后。`4.1.2` 的迁移和 Android 搜索返回处理保存在 `a42701d`。下次评估时，复测从搜索返回首页的黑区和番剧详情弹层恢复时机。[搜索返回问题的上游记录](https://github.com/lodev09/react-native-true-sheet/issues/1080)
+2026 年 12 月 22 日，`iteration/1.0.0` 升级到 TrueSheet `4.2.3`，搭配 react-native-screens `4.31.0` 和 React Native `0.88.2`。从搜索返回后，首页重新获得焦点就恢复详情，不等待 `transitionEnd`。若旧弹层仍在关闭，则在收到原生关闭回调后再打开。
+
+TrueSheet v4 计划随 `1.0.0` 整包发布，沿用 `${appVersion}-sdk58` 规则。在基础版本仍为 `0.9.0` 时，不发布依赖 TrueSheet v4 的热更新。具体步骤见[发版说明](../releases/README.md)。
+
+Android 真机使用测试分支的安装包 8602。深色和浅色模式各测试了 5 次带详情返回和 1 次纯地图返回，均未复现[搜索返回黑区](https://github.com/lodev09/react-native-true-sheet/issues/1080)。日志中出现 6 次输入框 `blur` 命令找不到目标视图的非致命异常。此次复测只覆盖上述场景，未覆盖 iOS 或下文列出的全部操作。
+
+## 历史记录
+
+2026 年 12 月 3 日，开发分支 `iteration/1.0.0` 回到 TrueSheet `3.11.18`，v4 升级延后。`4.1.2` 的迁移和等待 Android 搜索返回转场结束的处理保存在 `a42701d`。
 
 2026 年 10 月 10 日决定暂缓 beta 升级。当时的开发分支 `feature/v0.7.0-testing` 继续使用 TrueSheet `3.11.18`，迁移代码、技能更新和迁移说明保存在 `codex/truesheet-v4-migration`。
 
@@ -29,9 +37,9 @@ TrueSheetCoordinatorLayout.onLayout
 
 应用侧曾尝试“请求关闭 → 等呈现完成后 dismiss → 原生关闭完成后卸载”的规避，并通过 6 项状态测试及静态检查。该方案没有修复库内部生命周期缺陷，且没有完成真机验收。按用户决定已撤回关闭请求状态、时序控制和对应测试，不保留应用兼容层，也不添加原生依赖 patch。
 
-迁移分支保留原关闭逻辑，因此 beta.24 下的原生崩溃属于已知升级阻塞项。当前使用 v3 的开发分支只保留此问题记录，不合入迁移代码。
+迁移分支保留原关闭逻辑，因此 beta.24 下的原生崩溃是当时暂缓升级的原因。
 
-## 正式版复测
+## 当时拟定的正式版复测步骤
 
 1. 核实 npm 已发布 v4 正式版本，并查看相关原生生命周期修复；不能把相邻 issue 或静态检查当作此问题已修复的证据。
 2. 在迁移分支升级到明确的正式版本，继续使用原关闭逻辑，保持没有时序规避和 native patch。

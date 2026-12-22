@@ -13,16 +13,7 @@ import { BLOCK_BUTTON_ICON_SIZE, ICON_BUTTON_ICON_SIZE } from '@/lib/ui-sizes';
 import { usePlans } from '@/store/use-plans';
 import { BottomTabInset, PageHorizontalInset, TopLevelPageTopPadding } from '@/tamagui.config';
 import { FlashList, type ListRenderItem } from '@shopify/flash-list';
-import {
-  FileDown,
-  FileJson,
-  Image as ImageIcon,
-  Pencil,
-  Plus,
-  ScanLine,
-  Share2,
-  Trash2,
-} from '@/components/icons';
+import { FileDown, FileJson, Image as ImageIcon, Pencil, Plus, ScanLine, Share2, Trash2 } from '@/components/icons';
 import { useRouter } from 'expo-router';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -79,12 +70,7 @@ const PlanListHeader = memo(function PlanListHeader({ onImport, onCreate }: Plan
   const { t } = useTranslation();
 
   return (
-    <XStack
-      minH={36}
-      items="flex-start"
-      justify="space-between"
-      mb={getCardListBoundarySpacing(13)}
-    >
+    <XStack minH={36} items="flex-start" justify="space-between" mb={getCardListBoundarySpacing(13)}>
       <Text fontSize="heading" lineHeight="30px" fontWeight="700" color="color-12" px="0-5">
         {t('pilgrimagePlans', { defaultValue: '巡礼计划' })}
       </Text>
@@ -190,24 +176,20 @@ export default function PlansScreen() {
 
   const shareLargePlanFile = useCallback(() => {
     if (!selectedPlan) return;
-    setTimeout(() => {
-      void sharePlanFile(selectedPlan).catch((error) => {
-        Alert.alert(
-          t('couldNotSharePlanFile', { defaultValue: '无法分享计划文件' }),
-          error instanceof Error ? error.message : t('pleaseTryAgainLater', { defaultValue: '请稍后重试' }),
-        );
-      });
-    }, 220);
+    void sharePlanFile(selectedPlan).catch((error) => {
+      Alert.alert(
+        t('couldNotSharePlanFile', { defaultValue: '无法分享计划文件' }),
+        error instanceof Error ? error.message : t('pleaseTryAgainLater', { defaultValue: '请稍后重试' }),
+      );
+    });
   }, [selectedPlan, t]);
 
   const openDisplayOnlyShare = useCallback(() => {
     if (!selectedPlan) return;
-    setTimeout(() => {
-      router.navigate({
-        pathname: '/plans/[planId]/share',
-        params: { planId: selectedPlan.id, displayOnly: '1' },
-      } as never);
-    }, 180);
+    router.navigate({
+      pathname: '/plans/[planId]/share',
+      params: { planId: selectedPlan.id, displayOnly: '1' },
+    } as never);
   }, [router, selectedPlan]);
 
   const editSelectedPlan = useCallback(() => {
@@ -262,7 +244,7 @@ export default function PlansScreen() {
         primaryAction={{
           label: t('scanQrCode', { defaultValue: '扫描二维码' }),
           icon: ScanLine,
-          onPress: () => setTimeout(() => void scanQrCode(), 180),
+          onPress: scanQrCode,
         }}
         sections={[
           {
@@ -270,7 +252,7 @@ export default function PlansScreen() {
               {
                 label: t('importFromFile', { defaultValue: '从文件导入' }),
                 icon: FileDown,
-                onPress: () => setTimeout(() => void importFromFile(), 180),
+                onPress: () => void importFromFile(),
               },
             ],
           },
@@ -283,7 +265,7 @@ export default function PlansScreen() {
           label: t('sharePlan', { defaultValue: '分享计划' }),
           icon: Share2,
           disabled: !selectedPlan,
-          onPress: () => setTimeout(shareSelectedPlan, 180),
+          onPress: shareSelectedPlan,
         }}
         sections={[
           {
@@ -299,7 +281,7 @@ export default function PlansScreen() {
                 icon: Trash2,
                 destructive: true,
                 disabled: !selectedPlan,
-                onPress: () => setTimeout(confirmDeleteSelectedPlan, 180),
+                onPress: confirmDeleteSelectedPlan,
               },
             ],
           },
