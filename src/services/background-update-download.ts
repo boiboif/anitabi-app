@@ -262,9 +262,17 @@ async function removeEntry(entry: Entry): Promise<void> {
   await entry.stopped;
 }
 
+function discardEntry(entry: Entry): Promise<void> {
+  entry.phase = 'cancelled';
+  if (monitor?.entry === entry) monitor.cancelled = true;
+  wake(entry);
+  return removeEntry(entry);
+}
+
 export async function restoreBackgroundUpdateDownloads(force = false): Promise<void> {
-  if (!supportsBackgroundUpdateDownloads() || (restored && !force)) return;
+  // A retry must wait for foreground discovery to drop any cancelled task with the same ID.
   if (restoring) return restoring;
+  if (!supportsBackgroundUpdateDownloads() || (restored && !force)) return;
   restoring = (async () => {
     loadJournal();
     const library = await downloader();
@@ -275,6 +283,18 @@ export async function restoreBackgroundUpdateDownloads(force = false): Promise<v
       const key = metadata?.updateKey;
       if (metadata?.owner !== OWNER || typeof key !== 'string') continue;
       let entry = entries.get(key);
+      // Android 14+ reports notification cancellations missed by JS as PAUSED until stopped.
+      // Use the newly discovered task, even when the cancellation has no destination.
+      if (task.cancelledByUser) {
+        if (task.id !== key) continue;
+        if (entry) {
+          entry.task = task;
+          await discardEntry(entry);
+        } else {
+          await task.stop();
+        }
+        continue;
+      }
       if (!entry) {
         const sourceUri = typeof metadata.sourceUri === 'string' ? metadata.sourceUri : task.destination;
         const destinationUri = metadata.destinationUri;
@@ -360,11 +380,18 @@ export async function discardBackgroundUpdateDownload(updateKey: string): Promis
   if (!supportsBackgroundUpdateDownloads()) return;
   if (!entries.has(updateKey)) await restoreBackgroundUpdateDownloads();
   const entry = entries.get(updateKey);
-  if (!entry) return;
-  entry.phase = 'cancelled';
-  if (monitor?.entry === entry) monitor.cancelled = true;
+  if (entry) await discardEntry(entry);
+}
+
+async function pauseEntry(entry: Entry): Promise<void> {
+  if (!entry.task || entry.phase !== 'downloading') return;
+  await entry.task.pause();
+  // Native cancellation or completion can win while pause is in flight.
+  if (entries.get(entry.updateKey) === entry && entry.phase === 'downloading') {
+    entry.phase = 'paused';
+    persist(entry);
+  }
   wake(entry);
-  await removeEntry(entry);
 }
 
 /** Pause an existing transfer discovered before an in-app monitor has attached. */
@@ -375,15 +402,7 @@ export async function pauseBackgroundUpdateDownload(updateKey: string): Promise<
   if (!entry || entry.phase === 'failed' || entry.phase === 'cancelled') return false;
   if (entry.phase === 'paused' || entry.phase === 'downloaded' || entry.phase === 'ready') return true;
   if (!entry.task) return false;
-  const task = entry.task;
-  entry.operation = (async () => {
-    await task.pause();
-    if (entries.get(updateKey) === entry && !['downloaded', 'ready', 'cancelled'].includes(entry.phase)) {
-      entry.phase = 'paused';
-      persist(entry);
-    }
-    wake(entry);
-  })();
+  entry.operation = pauseEntry(entry);
   await entry.operation;
   return true;
 }
@@ -449,6 +468,7 @@ export async function downloadUpdateInBackground(
   title: string,
   destinationUri: string,
   onProgress?: (value: Progress) => void,
+  resumeOnly = false,
 ): Promise<'completed' | 'paused' | 'cancelled'> {
   if (!supportsBackgroundUpdateDownloads()) throw new Error('Background update downloader is unavailable');
   if (monitor) throw new Error('An update download is already being monitored');
@@ -459,11 +479,12 @@ export async function downloadUpdateInBackground(
     if (active.cancelled) return 'cancelled';
     if (active.detached) return 'paused';
     let entry = entries.get(updateKey);
-    if (entry?.phase === 'failed' || entry?.phase === 'cancelled') {
+    if (!resumeOnly && (entry?.phase === 'failed' || entry?.phase === 'cancelled')) {
       await removeEntry(entry);
       entry = undefined;
     }
     if (!entry) {
+      if (resumeOnly) return 'cancelled';
       await permissionForNewDownload();
       if (active.cancelled) return 'cancelled';
       if (active.detached) return 'paused';
@@ -511,14 +532,14 @@ export async function downloadUpdateInBackground(
       if (entry.phase === 'paused') {
         entry.phase = 'downloading';
         await entry.task?.resume();
-        persist(entry);
+        if (!active.cancelled && entries.get(updateKey) === entry) persist(entry);
       }
     }
     for (;;) {
       if (active.cancelled || entry.phase === 'cancelled') return 'cancelled';
       if (active.detached) {
         await entry.operation;
-        return 'paused';
+        return active.cancelled ? 'cancelled' : 'paused';
       }
       if (entry.phase === 'failed') throw entry.error ?? new Error('Background APK download failed');
       onProgress?.(progress(entry));
@@ -553,9 +574,7 @@ export function cancelBackgroundUpdateDownload(): boolean {
   if (!active || active.cancelled) return false;
   active.cancelled = true;
   if (active.entry) {
-    active.entry.phase = 'cancelled';
-    wake(active.entry);
-    active.entry.operation = removeEntry(active.entry);
+    active.entry.operation = discardEntry(active.entry);
     void active.entry.operation.catch(() => {});
   }
   return true;
@@ -566,14 +585,7 @@ export function detachBackgroundUpdateDownload(): boolean {
   active.detached = true;
   const entry = active.entry;
   if (entry) {
-    entry.operation = (async () => {
-      if (entry.task && entry.phase !== 'downloaded' && entry.phase !== 'ready') {
-        await entry.task.pause();
-        if (!['downloaded', 'ready'].includes(entry.phase)) entry.phase = 'paused';
-        persist(entry);
-      }
-      wake(entry);
-    })();
+    entry.operation = pauseEntry(entry);
     void entry.operation.catch((error) => {
       entry.error = error;
       wake(entry);

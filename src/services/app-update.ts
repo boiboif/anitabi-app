@@ -55,6 +55,8 @@ export type BinaryDownloadResult = 'completed' | 'paused' | 'cancelled';
 export type BinaryDownloadOptions = {
   /** Automatic recovery prepares the APK without opening an installer. */
   installWhenReady?: boolean;
+  /** Do not start a new transfer if the one found by the update check was cancelled. */
+  resumeOnly?: boolean;
 };
 
 type PersistedBinaryDownload = {
@@ -471,6 +473,7 @@ async function downloadAndInstallBackgroundBinaryUpdate(
         `Anitabi ${getBinaryUpdateDisplayVersion(update)}`,
         destination.uri,
         onProgress,
+        options.resumeOnly,
       );
       if (result !== 'completed') return result;
     }

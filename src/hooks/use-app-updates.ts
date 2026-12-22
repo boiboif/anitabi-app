@@ -125,7 +125,7 @@ export function useAppUpdates(): AppUpdateManager {
           // A system-managed transfer can outlive this JS runtime. Reattach to
           // its progress instead of asking the user to start another download.
           if (!downloaded && appUpdate.hasBackgroundBinaryUpdateDownload(update)) {
-            void runBinaryDownload(update, { installWhenReady: false });
+            void runBinaryDownload(update, { installWhenReady: false, resumeOnly: true });
           }
         }
         return update;

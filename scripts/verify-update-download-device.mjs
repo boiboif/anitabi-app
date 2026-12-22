@@ -13,7 +13,7 @@ import WebSocket from 'ws';
 const execFileAsync = promisify(execFile);
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 const packageName = 'bbf.anitabiapp.dev';
-const downloaderVersion = '5.0.3';
+const downloaderVersion = '5.1.1';
 const implementation = `@kesha-antonov/react-native-background-downloader@${downloaderVersion}`;
 const cases = [
   ['foreground', '前台下载完整 APK 并打开安装界面'],

@@ -14,6 +14,7 @@ const update = {
   apkUrl: 'https://example.test/anitabi-app-v0.8.0-android.apk',
 };
 const updateKey = `${update.version}:${update.buildNumber}:${update.apkUrl}`;
+const recoveryOptions = { installWhenReady: false, resumeOnly: true };
 const readyUri = 'file:///cache/anitabi-app-v0.8.0-android-0.8.0-1027.ready.apk';
 const partialUri = `file:///documents/${readyUri.split('/').at(-1)}.download`;
 const fileUri = (value) => (value.startsWith('/') ? `file://${value}` : value);
@@ -38,6 +39,8 @@ function setup({
   shared,
   contentUriGate,
   discoveryGate,
+  pauseGate,
+  resumeGate,
   moveGate,
   afterMove,
   keepCompletedTasks = false,
@@ -234,11 +237,13 @@ function setup({
     async pause() {
       this.state = 'PAUSED';
       state.records.get(this.id).state = this.state;
+      if (pauseGate) await pauseGate.promise;
     }
     async resume() {
       state.resumed.push(this.id);
       this.state = 'DOWNLOADING';
       state.records.get(this.id).state = this.state;
+      if (resumeGate) await resumeGate.promise;
     }
   }
   const library = {
@@ -377,6 +382,16 @@ function setup({
     },
     latestRecord() {
       return [...state.records.values()].at(-1);
+    },
+    cancelFromNotificationWithoutCallback() {
+      // Android 14+ keeps a cancellation marker until JS stops the recovered task.
+      Object.assign(runtime.latestRecord(), {
+        state: 'PAUSED',
+        cancelledByUser: true,
+        bytesDownloaded: 0,
+        bytesTotal: 0,
+        destination: undefined,
+      });
     },
     advanceLibrary(
       bytesDownloaded,
@@ -577,7 +592,7 @@ test('automatic reattachment finishes the existing library transfer without open
   first.advanceLibrary(640, 'DOWNLOADING', { deliver: false });
   const recreated = setup({ libraryAvailable: true, shared: first.state });
   await recreated.service.checkBinaryUpdate();
-  const download = recreated.service.downloadAndInstallBinaryUpdate(update, undefined, { installWhenReady: false });
+  const download = recreated.service.downloadAndInstallBinaryUpdate(update, undefined, recoveryOptions);
   await recreated.settle();
   assert.equal(recreated.state.created.length, 1);
   assert.equal(recreated.service.getResumableBinaryDownloadProgress(update)?.bytesWritten, 640);
@@ -953,6 +968,155 @@ test('a notification cancellation wakes the monitor without leaving an APK or re
   assert.equal(runtime.installs.length, 0);
   assert.equal(runtime.state.files.size, 0);
 });
+
+test('a notification cancellation while the app was stopped clears recovery state and allows a fresh download', async () => {
+  const first = setup({ libraryAvailable: true });
+  void first.service.downloadAndInstallBinaryUpdate(update);
+  await first.settle();
+  first.advanceLibrary(350);
+  first.cancelFromNotificationWithoutCallback();
+
+  const recreated = setup({ libraryAvailable: true, shared: first.state });
+  assert.equal(await recreated.service.checkBinaryUpdate(), update);
+  assert.equal(recreated.service.hasBackgroundBinaryUpdateDownload(update), false);
+  assert.equal(recreated.service.getResumableBinaryDownloadProgress(update), null);
+  assert.equal(recreated.state.values.has('current-download-v1'), false);
+  assert.deepEqual(recreated.state.stopped, [updateKey]);
+  assert.equal(recreated.state.records.size, 0);
+  assert.equal(recreated.state.files.size, 0);
+  assert.equal(recreated.installs.length, 0);
+
+  const retry = recreated.service.downloadAndInstallBinaryUpdate(update);
+  await recreated.settle();
+  assert.deepEqual(recreated.state.resumed, []);
+  assert.deepEqual(recreated.state.started, [updateKey, updateKey]);
+  recreated.advanceLibrary(1000, 'DONE');
+  assert.equal(await retry, 'completed');
+  assert.equal(recreated.installs.length, 1);
+});
+
+test('foreground discovery of a notification cancellation settles the active monitor once', async () => {
+  const runtime = setup({ libraryAvailable: true });
+  const download = runtime.service.downloadAndInstallBinaryUpdate(update);
+  await runtime.settle();
+  runtime.changeAppState('background');
+  runtime.advanceLibrary(350);
+  runtime.cancelFromNotificationWithoutCallback();
+  runtime.changeAppState('active');
+  await runtime.settle();
+  assert.equal(runtime.service.hasBackgroundBinaryUpdateDownload(update), false);
+  assert.equal(await download, 'cancelled');
+  assert.deepEqual(runtime.state.stopped, [updateKey]);
+  assert.equal(runtime.state.files.size, 0);
+  assert.equal(runtime.installs.length, 0);
+});
+
+test('a cancellation marker without a journal is stopped without deleting a cached installer', async () => {
+  const runtime = setup({ libraryAvailable: true });
+  runtime.state.files.set(readyUri, 1000);
+  const marker = {
+    id: updateKey,
+    state: 'PAUSED',
+    cancelledByUser: true,
+    metadata: { owner: 'anitabi-app-update', updateKey },
+  };
+  runtime.state.records.set(updateKey, marker);
+  runtime.state.records.set('other', { ...marker, id: 'other', metadata: { owner: 'other', updateKey: 'other' } });
+  await runtime.service.checkBinaryUpdate();
+  assert.deepEqual(runtime.state.stopped, [updateKey]);
+  assert.equal(runtime.state.records.has('other'), true);
+  assert.equal(runtime.state.files.get(readyUri), 1000);
+  assert.equal(runtime.service.hasBackgroundBinaryUpdateDownload(update), false);
+});
+
+test('a retry during foreground discovery waits for the old cancellation marker', async () => {
+  const runtime = setup({ libraryAvailable: true });
+  const transfer = runtime.service.downloadAndInstallBinaryUpdate(update);
+  await runtime.settle();
+  runtime.advanceLibrary(350);
+  await runtime.service.pauseBinaryUpdateDownload();
+  assert.equal(await transfer, 'paused');
+  runtime.changeAppState('background');
+  runtime.cancelFromNotificationWithoutCallback();
+  const gate = deferred();
+  const discover = runtime.library.getExistingDownloadTasks;
+  runtime.library.getExistingDownloadTasks = async () => {
+    await gate.promise;
+    return discover();
+  };
+  runtime.changeAppState('active');
+  const retry = runtime.service.downloadAndInstallBinaryUpdate(update);
+  await runtime.settle();
+  assert.deepEqual(runtime.state.resumed, []);
+  gate.resolve();
+  await runtime.settle();
+  assert.deepEqual(runtime.state.stopped, [updateKey]);
+  assert.deepEqual(runtime.state.started, [updateKey, updateKey]);
+  runtime.advanceLibrary(1000, 'DONE');
+  assert.equal(await retry, 'completed');
+});
+
+test('an ordinary paused task survives a restart and resumes with the same progress', async () => {
+  const first = setup({ libraryAvailable: true });
+  void first.service.downloadAndInstallBinaryUpdate(update);
+  await first.settle();
+  first.advanceLibrary(350, 'PAUSED', { deliver: false });
+  const recreated = setup({ libraryAvailable: true, shared: first.state, omitRecoveredDestination: true });
+  await recreated.service.checkBinaryUpdate();
+  assert.equal(recreated.service.getResumableBinaryDownloadProgress(update)?.bytesWritten, 350);
+  const download = recreated.service.downloadAndInstallBinaryUpdate(update, undefined, recoveryOptions);
+  await recreated.settle();
+  assert.deepEqual(recreated.state.stopped, []);
+  assert.deepEqual(recreated.state.resumed, [updateKey]);
+  assert.equal(recreated.state.created.length, 1);
+  recreated.advanceLibrary(1000, 'DONE');
+  assert.equal(await download, 'completed');
+  assert.equal(recreated.installs.length, 0);
+});
+
+test('automatic recovery never replaces a download cancelled since the update check', async () => {
+  const first = setup({ libraryAvailable: true });
+  void first.service.downloadAndInstallBinaryUpdate(update);
+  await first.settle();
+  first.advanceLibrary(350);
+  const recreated = setup({ libraryAvailable: true, shared: first.state });
+  await recreated.service.checkBinaryUpdate();
+  assert.equal(recreated.service.hasBackgroundBinaryUpdateDownload(update), true);
+  recreated.cancelFromNotificationWithoutCallback();
+  recreated.changeAppState('active');
+  const recovery = recreated.service.downloadAndInstallBinaryUpdate(update, undefined, recoveryOptions);
+  await recreated.settle();
+  assert.deepEqual(recreated.state.started, [updateKey]);
+  assert.equal(await recovery, 'cancelled');
+  assert.equal(recreated.state.records.size, 0);
+  assert.equal(recreated.installs.length, 0);
+});
+
+for (const action of ['pause', 'resume']) {
+  test(`late ${action} completion cannot restore a cancelled download journal`, async () => {
+    const gate = deferred();
+    const runtime = setup({ libraryAvailable: true, [`${action}Gate`]: gate });
+    let download = runtime.service.downloadAndInstallBinaryUpdate(update);
+    await runtime.settle();
+    runtime.advanceLibrary(350);
+    await runtime.service.pauseBinaryUpdateDownload();
+    if (action === 'resume') {
+      assert.equal(await download, 'paused');
+      download = runtime.service.downloadAndInstallBinaryUpdate(update);
+      await runtime.settle();
+      assert.deepEqual(runtime.state.resumed, [updateKey]);
+    }
+    runtime.cancelFromNotificationWithoutCallback();
+    runtime.changeAppState('active');
+    await runtime.settle();
+    assert.equal(runtime.state.values.has('current-download-v1'), false);
+    gate.resolve();
+    assert.equal(await download, 'cancelled');
+    assert.equal(runtime.state.values.has('current-download-v1'), false);
+    assert.deepEqual(runtime.state.stopped, [updateKey]);
+    assert.equal(runtime.installs.length, 0);
+  });
+}
 
 for (const permissionFailure of [false, true]) {
   test(`notification permission ${permissionFailure ? 'service failure' : 'denial'} does not block downloading`, async () => {

@@ -265,6 +265,7 @@ test('the startup update check reattaches an unfinished library download without
   assert.equal(manager.binaryProgress?.bytesWritten, 400);
   assert.equal(runtime.calls.installs, 0);
   assert.equal(runtime.calls.downloadOptions[0]?.installWhenReady, false);
+  assert.equal(runtime.calls.downloadOptions[0]?.resumeOnly, true);
 
   runtime.finishDownload();
   await runtime.settle();
@@ -275,6 +276,7 @@ test('the startup update check reattaches an unfinished library download without
   await finished.installBinaryUpdate();
   assert.equal(runtime.calls.installs, 1);
   assert.notEqual(runtime.calls.downloadOptions.at(-1)?.installWhenReady, false);
+  assert.notEqual(runtime.calls.downloadOptions.at(-1)?.resumeOnly, true);
 });
 
 test('repeated checks and install clicks share the active download monitor', async () => {
