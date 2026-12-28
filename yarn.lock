@@ -1968,10 +1968,10 @@
   dependencies:
     use-sync-external-store "^1.5.0"
 
-"@lodev09/react-native-true-sheet@4.2.3":
-  version "4.2.3"
-  resolved "https://registry.npmjs.org/@lodev09/react-native-true-sheet/-/react-native-true-sheet-4.2.3.tgz#c381c8263cabe541c35ec28f503827a5ba770b23"
-  integrity sha512-Yx5acMibW/fU6i/Y+oyITyfLKltfA5AdgE4lIgbE8bWERDdvHApDCC9U0+77hMCoXhWO6IvwUXhah7osVoO4ew==
+"@lodev09/react-native-true-sheet@4.3.0":
+  version "4.3.0"
+  resolved "https://registry.npmjs.org/@lodev09/react-native-true-sheet/-/react-native-true-sheet-4.3.0.tgz#a9c181c6bfd4345865d6f7b7884a972365f09b98"
+  integrity sha512-g2n5GwbISLdG6mv3J8aqHOvfR9SGiO2/TAvCkjjfRd8oN4QhlCNanI+PAruq9Oy99B/bEcMGBpBndePpKygkIA==
 
 "@napi-rs/lzma-linux-x64-gnu@1.5.1":
   version "1.5.1"
