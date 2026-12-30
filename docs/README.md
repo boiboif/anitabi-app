@@ -18,6 +18,7 @@
 
 ## 开发与回归
 
+- [v1.0.0 需求与优先级](development/v1.0.0/README.md) 汇总巡礼计划、区域搜索、地图、拍摄配置和 UI 焕新的独立需求草案与建议排期。
 - [巡礼记录 MVP：需求与技术方案](development/pilgrimage-records-mvp.md)：按点位与日期归档、计划勾选事件、成品图片保存及备份恢复；首版已接入，设备验收待进行。
 - [Expo SDK 58 迁移](development/expo-sdk-58-migration.md)：依赖、API 适配、开发期警告与上游待修问题、OTA runtime 与设备验证边界。
 - [图片预览：接入与回归验证](development/image-preview-validation.md)：组件用法、手势、保存分享和设备回归清单。
