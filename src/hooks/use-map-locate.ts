@@ -475,6 +475,7 @@ export function useMapLocate(
     locatingRef.current = 'pending';
     const revision = ++locateRevisionRef.current;
     cancelLocationWaitRef.current?.();
+    setIsLocating(true);
     const isCurrent = () => locateRevisionRef.current === revision;
 
     try {
@@ -533,7 +534,6 @@ export function useMapLocate(
       const latest = system && (!mapbox || (system.timestamp ?? 0) > (mapbox.timestamp ?? 0)) ? system : mapbox;
       if (latest && isFreshLocation(latest)) return moveToLocation(latest, resetOrientation);
 
-      if (!latest) setIsLocating(true);
       recoverLocationProvider();
 
       // Start the deadline before asking for any cache. On Android a null
@@ -558,6 +558,7 @@ export function useMapLocate(
           stopSystemLocate?.();
           if (cancelLocationWaitRef.current === stop) cancelLocationWaitRef.current = null;
           if (!provisional) resolve(moved);
+          else if (isCurrent() && isMountedRef.current) setIsLocating(false);
         }
 
         function center(location: MapboxLocation) {
@@ -607,7 +608,9 @@ export function useMapLocate(
     } finally {
       if (isCurrent()) {
         locatingRef.current = null;
-        if (isMountedRef.current) setIsLocating(false);
+        // A provisional flight resolves the camera command before the fix arrives.
+        // Its wait still owns the spinner until it finishes or is cancelled.
+        if (!cancelLocationWaitRef.current && isMountedRef.current) setIsLocating(false);
       }
     }
   }, [handleLocationUpdate, moveToLocation, recoverLocationProvider, requestPermission, startLocationUpdates, t]);

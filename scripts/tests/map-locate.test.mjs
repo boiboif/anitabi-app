@@ -404,9 +404,12 @@ test('canceling a stale-location refinement preserves live updates for a later l
   await h.flush();
   h.emitLocation(fix(35, 139, Date.now() - 60_000));
   await h.result.handleLocate();
+  await h.flush();
+  assert.equal(h.result.isLocating, true);
   assert.equal(h.cameraMoves.length, 1);
   h.result.cancelPendingCameraMovement();
   await h.flush();
+  assert.equal(h.result.isLocating, false);
   assert.equal(h.systemWatches[0].removals, 1);
   h.systemWatches[0].emit(fix(37, 141));
   h.emitLocation(fix(36, 140));
@@ -418,6 +421,28 @@ test('canceling a stale-location refinement preserves live updates for a later l
   h.unmount();
 });
 
+test('a provisional center stays busy until the correction times out, then allows a retry', async () => {
+  const h = createHarness();
+  await h.flush();
+  h.emitLocation(fix(35, 139, Date.now() - 60_000));
+  assert.equal(await h.result.handleLocate(), true);
+  await h.flush();
+  assert.equal(h.result.isLocating, true);
+  h.timeouts.forEach(({ fire }) => fire());
+  await h.flush();
+  assert.equal(h.result.isLocating, false);
+  assert.equal(h.timeouts.size, 0);
+  assert.equal(await h.result.handleLocate(), true);
+  await h.flush();
+  h.systemWatches[0].emit(fix());
+  await h.flush();
+  assert.equal(h.result.isLocating, true, 'a late first fix cannot clear the retry spinner');
+  h.emitLocation(fix());
+  await h.flush();
+  assert.equal(h.result.isLocating, false);
+  h.unmount();
+});
+
 test('Android can refine a stale Mapbox center before its own subscription handle arrives', async () => {
   const h = createHarness();
   await h.flush();
@@ -426,12 +451,13 @@ test('Android can refine a stale Mapbox center before its own subscription handl
   h.emitLocation(fix(35, 139, Date.now() - 60_000));
   assert.equal(await h.result.handleLocate({ resetOrientation: true }), true);
   await h.flush();
-  assert.equal(h.result.isLocating, false);
+  assert.equal(h.result.isLocating, true);
   assert.equal(h.cameraMoves[0].centerCoordinate[0], 139);
   const [watch] = h.systemWatches;
   watch.emit(fix(36, 140, Date.now() - 30_000));
   watch.emit(fix(37, 141));
   await h.flush();
+  assert.equal(h.result.isLocating, false);
   assert.equal(h.cameraMoves.length, 2);
   assert.equal(h.cameraMoves[1].centerCoordinate[0], 141);
   assert.equal(h.cameraMoves[1].pitch, 0);
@@ -542,9 +568,11 @@ for (const locationSource of ['memory', 'cache']) {
     h.emitLocation({ ...location, coords: { ...location.coords, heading: 45 } });
     h.emitLocation(fix(35.5, 139.5, Date.now() - 30_000));
     await h.flush();
+    assert.equal(h.result.isLocating, true);
     assert.equal(h.cameraMoves.length, 1, 'a heading replay or another stale fix cannot consume refinement');
     h.emitLocation(fix(36, 140));
     await h.flush();
+    assert.equal(h.result.isLocating, false);
     assert.equal(h.cameraMoves.length, 2);
     assert.equal(h.cameraMoves[1].centerCoordinate[0], 140);
     assert.equal(h.systemWatches[0].removals, 1);
@@ -595,9 +623,11 @@ for (const stage of ['permission', 'services']) {
     h.config[key] = () => stalled.promise;
     const pending = h.result.handleLocate();
     await h.flush();
+    assert.equal(h.result.isLocating, true);
     h.timeouts.forEach(({ fire }) => fire());
     await h.flush();
     assert.equal(await pending, false);
+    assert.equal(h.result.isLocating, false);
     assert.equal(h.timeouts.size, 0);
     delete h.config[key];
     h.emitLocation(fix());
