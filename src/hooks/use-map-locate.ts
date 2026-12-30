@@ -1,14 +1,20 @@
 import { Toast } from '@boiboif/react-native-toast';
 import { locationManager, type Camera, type CameraStop, type Location as MapboxLocation } from '@rnmapbox/maps';
-import { getForegroundPermissionsAsync, hasServicesEnabledAsync, requestForegroundPermissionsAsync } from 'expo-location';
+import {
+  getForegroundPermissionsAsync,
+  getLastKnownPositionAsync,
+  hasServicesEnabledAsync,
+  requestForegroundPermissionsAsync,
+} from 'expo-location';
 import { useMapData } from '@/store/use-map-data';
 import { useFocusEffect } from 'expo-router';
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState } from 'react-native';
+import { Alert, AppState, Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 const CURRENT_LOCATION_TIMEOUT_MS = 10_000;
 const FRESH_LOCATION_MAX_AGE_MS = 15_000;
+const WALKING_MAX_ACCURACY_METERS = 50;
 const LOCATION_TIMESTAMP_FUTURE_TOLERANCE_MS = 5_000;
 const PROVIDER_STALE_AFTER_MS = 60_000;
 const PROVIDER_RECOVERY_COOLDOWN_MS = 60_000;
@@ -19,6 +25,10 @@ type LocationSnapshot = {
   location: MapboxLocation;
   receivedAt: number;
 };
+
+export type WalkingOriginResult =
+  | { origin: [number, number] }
+  | { error: 'permission' | 'services' | 'weakAccuracy' | 'unavailable' | 'cancelled' };
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -57,9 +67,27 @@ function isFreshLocation(location: MapboxLocation, now = Date.now()) {
   return age >= -LOCATION_TIMESTAMP_FUTURE_TOLERANCE_MS && age <= FRESH_LOCATION_MAX_AGE_MS;
 }
 
+// Android RNMapbox can replay an old JS fix and suppress updates while stationary.
+// The system cache is an independent source for this walk only.
+async function readSystemWalkingLocation(offer: (location: MapboxLocation) => void) {
+  try {
+    const fix = await getLastKnownPositionAsync({
+      maxAge: FRESH_LOCATION_MAX_AGE_MS,
+      requiredAccuracy: WALKING_MAX_ACCURACY_METERS,
+    });
+    if (!fix) return;
+    const { latitude, longitude, accuracy } = fix.coords;
+    const location = { timestamp: fix.timestamp, coords: { latitude, longitude, accuracy: accuracy ?? undefined } };
+    if (isValidLocation(location) && isFreshLocation(location)) offer(location);
+  } catch {
+    // Live fixes remain available even when the system cache cannot be read.
+  }
+}
+
 export function useMapLocate(
   cameraRef: RefObject<Camera | null>,
   onCameraAnimationStart?: (duration: number, orientation?: Pick<CameraStop, 'heading' | 'pitch'>) => void,
+  requestOnFocus = true,
 ) {
   const { t } = useTranslation();
   const latestSnapshotRef = useRef<LocationSnapshot | null>(null);
@@ -67,6 +95,8 @@ export function useMapLocate(
   const pendingRefinementRef = useRef<{ until: number; resetOrientation: boolean } | null>(null);
   const locateRevisionRef = useRef(0);
   const cancelLocationWaitRef = useRef<(() => void) | null>(null);
+  const cancelWalkingOriginRef = useRef<(() => void) | null>(null);
+  const pendingPermissionRef = useRef<ReturnType<typeof requestForegroundPermissionsAsync> | null>(null);
   const isSubscribedRef = useRef(false);
   const isFocusedRef = useRef(false);
   const isMountedRef = useRef(true);
@@ -77,6 +107,14 @@ export function useMapLocate(
   const [isLocating, setIsLocating] = useState(false);
   const [isLocationPuckActive, setIsLocationPuckActive] = useState(false);
   const [locationPuckRevision, setLocationPuckRevision] = useState(0);
+
+  // A native permission prompt outlives the action that requested it.
+  const requestPermission = useCallback(() => {
+    pendingPermissionRef.current ??= requestForegroundPermissionsAsync().finally(() => {
+      pendingPermissionRef.current = null;
+    });
+    return pendingPermissionRef.current;
+  }, []);
 
   const cancelPendingCameraMovement = useCallback(() => {
     locateRevisionRef.current++;
@@ -133,7 +171,6 @@ export function useMapLocate(
 
       if (isFreshLocation(location, now)) {
         pendingLocationResolversRef.current.forEach((resolve) => resolve(location));
-        pendingLocationResolversRef.current.clear();
       }
     },
     [moveToLocation],
@@ -219,12 +256,12 @@ export function useMapLocate(
         try {
           let { status } = await getForegroundPermissionsAsync();
           if (cancelled || !isFocusedRef.current) return;
-          if (status !== 'granted') {
+          if (status !== 'granted' && requestOnFocus) {
             // A native permission dialog pauses requestAnimationFrame. Let the
             // root start map data before showing it on a fresh install.
             await waitForMapDataStart();
             if (cancelled || !isFocusedRef.current) return;
-            ({ status } = await requestForegroundPermissionsAsync());
+            ({ status } = await requestPermission());
           }
           if (cancelled || !isFocusedRef.current) return;
 
@@ -273,6 +310,7 @@ export function useMapLocate(
         stopWaitingForMapData?.();
         isFocusedRef.current = false;
         cancelPendingCameraMovement();
+        cancelWalkingOriginRef.current?.();
         clearInterval(watchdogId);
         appStateSubscription.remove();
         stopLocationUpdates();
@@ -281,30 +319,123 @@ export function useMapLocate(
           setIsLocationPuckActive(false);
         }
       };
-    }, [cacheLastKnownLocation, cancelPendingCameraMovement, recoverLocationProvider, startLocationUpdates, stopLocationUpdates]),
+    }, [
+      cacheLastKnownLocation,
+      cancelPendingCameraMovement,
+      recoverLocationProvider,
+      requestOnFocus,
+      requestPermission,
+      startLocationUpdates,
+      stopLocationUpdates,
+    ]),
   );
 
-  const waitForFreshLocation = useCallback(() => {
+  const waitForFreshLocation = useCallback((accept?: (location: MapboxLocation) => boolean) => {
     let resolveNextLocation!: (location: MapboxLocation | null) => void;
     const nextLocationPromise = new Promise<MapboxLocation | null>((resolve) => {
       resolveNextLocation = resolve;
-      pendingLocationResolversRef.current.add(resolve);
     });
+    const waiters = pendingLocationResolversRef.current;
+    const offer = (location: MapboxLocation) => {
+      if (!waiters.has(offer) || (accept && !accept(location))) return;
+      waiters.delete(offer);
+      resolveNextLocation(location);
+    };
+    waiters.add(offer);
 
     const latestLocation = latestSnapshotRef.current?.location;
-    if (latestLocation && isFreshLocation(latestLocation)) {
-      pendingLocationResolversRef.current.delete(resolveNextLocation);
-      resolveNextLocation(latestLocation);
-    }
+    if (latestLocation && isFreshLocation(latestLocation)) offer(latestLocation);
 
     return {
+      offer,
+      needsFix: waiters.has(offer),
       promise: withTimeout(nextLocationPromise, CURRENT_LOCATION_TIMEOUT_MS),
       cancel: () => {
-        pendingLocationResolversRef.current.delete(resolveNextLocation);
+        waiters.delete(offer);
         resolveNextLocation(null);
       },
     };
   }, []);
+
+  async function getWalkingOrigin(signal: AbortSignal): Promise<WalkingOriginResult> {
+    const cancelled = { error: 'cancelled' } as const;
+    if (signal.aborted || !isFocusedRef.current || AppState.currentState !== 'active') return cancelled;
+    cancelPendingCameraMovement();
+    cancelWalkingOriginRef.current?.();
+
+    // Race native calls too: the OS cannot dismiss a permission sheet when the preview closes.
+    let didCancel = false;
+    let cancel!: () => void;
+    const stopped = new Promise<null>((resolve) => {
+      cancel = () => {
+        didCancel = true;
+        resolve(null);
+      };
+    });
+    cancelWalkingOriginRef.current = cancel;
+    signal.addEventListener('abort', cancel);
+    let requestingPermission = false;
+    let resume: (() => void) | undefined;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') resume?.();
+      else if (!requestingPermission) cancel();
+    });
+    let pending: ReturnType<typeof waitForFreshLocation> | undefined;
+    let weakAccuracy = false;
+    try {
+      let permission = await Promise.race([getForegroundPermissionsAsync(), stopped]);
+      if (!permission || didCancel) return cancelled;
+      if (permission.status !== 'granted' && permission.canAskAgain !== false) {
+        requestingPermission = true;
+        permission = await Promise.race([requestPermission(), stopped]);
+        if (!permission || didCancel) return cancelled;
+        // On Android the permission Activity may resolve before the app resumes.
+        if (AppState.currentState !== 'active') {
+          const active = new Promise<void>((resolve) => {
+            resume = resolve;
+          });
+          await Promise.race([active, stopped]);
+          if (didCancel || AppState.currentState !== 'active') return cancelled;
+        }
+        requestingPermission = false;
+      }
+      hasLocationPermissionRef.current = permission.status === 'granted';
+      if (!hasLocationPermissionRef.current) {
+        setIsLocationPuckActive(false);
+        return { error: 'permission' };
+      }
+      const enabled = await Promise.race([hasServicesEnabledAsync(), stopped]);
+      if (didCancel) return cancelled;
+      if (!enabled) return { error: 'services' };
+      if (permission.android?.accuracy === 'coarse' || permission.ios?.accuracy === 'reduced') {
+        return { error: 'weakAccuracy' };
+      }
+
+      setIsLocationPuckActive(true);
+      startLocationUpdates();
+      pending = waitForFreshLocation(({ coords: { latitude, longitude, accuracy } }) => {
+        if (latitude === 0 && longitude === 0) return false;
+        if (typeof accuracy === 'number' && accuracy > 0 && accuracy <= WALKING_MAX_ACCURACY_METERS) return true;
+        weakAccuracy = true;
+        return false;
+      });
+      if (pending.needsFix) {
+        recoverLocationProvider({ force: true });
+        void cacheLastKnownLocation();
+        if (Platform.OS === 'android') void readSystemWalkingLocation(pending.offer);
+      }
+      const location = await Promise.race([pending.promise, stopped]);
+      if (!location || didCancel || AppState.currentState !== 'active') return cancelled;
+      return { origin: [location.coords.latitude, location.coords.longitude] };
+    } catch {
+      return didCancel ? cancelled : { error: weakAccuracy ? 'weakAccuracy' : 'unavailable' };
+    } finally {
+      pending?.cancel();
+      signal.removeEventListener('abort', cancel);
+      subscription.remove();
+      if (cancelWalkingOriginRef.current === cancel) cancelWalkingOriginRef.current = null;
+    }
+  }
 
   const handleLocate = useCallback(async ({ resetOrientation = false }: { resetOrientation?: boolean } = {}) => {
     if (locatingRef.current) return false;
@@ -318,7 +449,7 @@ export function useMapLocate(
       if (!isCurrent()) return false;
       if (status !== 'granted') {
         // Android permission requests can pause/resume the Activity even when already granted.
-        ({ status } = await requestForegroundPermissionsAsync());
+        ({ status } = await requestPermission());
         if (!isCurrent()) return false;
       }
       hasLocationPermissionRef.current = status === 'granted';
@@ -407,9 +538,10 @@ export function useMapLocate(
         if (isMountedRef.current) setIsLocating(false);
       }
     }
-  }, [handleLocationUpdate, moveToLocation, recoverLocationProvider, startLocationUpdates, t, waitForFreshLocation]);
+  }, [handleLocationUpdate, moveToLocation, recoverLocationProvider, requestPermission, startLocationUpdates, t, waitForFreshLocation]);
 
   return {
+    getWalkingOrigin,
     handleLocate,
     cancelPendingCameraMovement,
     isLocating,

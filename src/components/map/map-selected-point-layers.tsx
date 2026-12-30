@@ -162,11 +162,12 @@ const IMAGE_ID = 'selected-plan-point-artwork';
 type PlanLayerProps = {
   selected: SelectedMapPointData | null;
   mapReady: boolean;
+  hidden?: boolean;
   showImage: boolean;
   onHitRectsChange: (key: string, rects: MarkerHitRect[]) => void;
 };
 
-export function SelectedPlanMapPointLayer({ selected, mapReady, showImage, onHitRectsChange }: PlanLayerProps) {
+export function SelectedPlanMapPointLayer({ selected, mapReady, hidden, showImage, onHitRectsChange }: PlanLayerProps) {
   const imageRef = useRef<ComponentRef<typeof MapboxImage>>(null);
   const frameRef = useRef<number | null>(null);
   const theme = useTheme();
@@ -231,6 +232,8 @@ export function SelectedPlanMapPointLayer({ selected, mapReady, showImage, onHit
             iconRotationAlignment: 'viewport',
             iconAllowOverlap: true,
             iconIgnorePlacement: true,
+            // Keep the registered artwork while the route temporarily covers the plan.
+            iconOpacity: hidden ? 0 : 1,
             iconOpacityTransition: { duration: 0, delay: 0 },
           }}
         />

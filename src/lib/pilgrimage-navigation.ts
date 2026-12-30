@@ -10,7 +10,10 @@ export function normalizeNavigationMap(value: unknown, platform: string): Naviga
   return getAvailableNavigationMaps(platform).find((map) => map === value) ?? 'googleMaps';
 }
 
-function isValidGeo(geo: readonly [number, number] | undefined, source: 'point' | 'map'): geo is readonly [number, number] {
+export function isValidGeo(
+  geo: readonly [number, number] | undefined,
+  source: 'point' | 'map',
+): geo is readonly [number, number] {
   return (
     !!geo &&
     Number.isFinite(geo[0]) &&

@@ -40,6 +40,7 @@ import { useFocusEffect, useNavigation } from 'expo-router';
 import {
   type ComponentProps,
   type ComponentRef,
+  type ReactElement,
   type RefObject,
   forwardRef,
   useCallback,
@@ -71,11 +72,14 @@ type Props = {
   /** Reports the viewport after camera events stop for 250ms. */
   onCameraChange?: (state: MapViewportState) => void;
   /** Reports the viewport immediately so point selection can use the current camera state. */
-  onViewportChange?: (state: { zoom: number; bounds: { ne: [number, number]; sw: [number, number] } | null }) => void;
+  onViewportChange?: (state: MapViewportState & { heading: number; pitch: number }) => void;
   onCameraAnimationStart?: (duration: number) => void;
   onCameraGestureStart?: () => void;
+  onMapIdle?: () => void;
   onMapReady?: () => void;
   mode?: 'browse' | 'plan';
+  /** Replace the plan's interactive markers without replacing the native map. */
+  planRouteLayer?: ReactElement;
   selectedPoint?: MapPointReference | null;
   /** The plan screen owns its selection independently of the browse map. */
   nearbyLocation?: NearbyMapLocation | null;
@@ -182,8 +186,10 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
     onViewportChange,
     onCameraAnimationStart,
     onCameraGestureStart,
+    onMapIdle,
     onMapReady,
     mode = 'browse',
+    planRouteLayer,
     selectedPoint,
     nearbyLocation,
     onNearbyLocationOpen,
@@ -204,6 +210,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
 ) {
   const { i18n } = useTranslation();
   const isPlanMode = mode === 'plan';
+  const showingRoute = isPlanMode && !!planRouteLayer;
   const language = resolveLanguageTag(i18n.resolvedLanguage);
   const mapLabelLocale = language === 'zh-CN' ? 'zh-Hans' : language;
   const [zoom, setZoom] = useState(MAP_DEFAULT_ZOOM);
@@ -292,7 +299,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   const planSelectionRevisionRef = useRef(0);
   const nextPlanNearbyLocationIdRef = useRef(1);
   const selectedHitRectsRef = useRef<{ key: string; rects: MarkerHitRect[] } | null>(null);
-  const selectedMarkerKey = selectedPointData
+  const selectedMarkerKey = selectedPointData && !showingRoute
     ? getSelectedPlanMarkerKey(selectedPointData.bangumi.id, selectedPointData.point.id, showPointImageMarkers)
     : null;
   const popupKey = !isPlanMode && selectedPointData
@@ -455,7 +462,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
 
   useLayoutEffect(() => {
     browsePressRevisionRef.current++;
-  }, [isPlanMode]);
+  }, [isPlanMode, showingRoute]);
 
   useLayoutEffect(() => {
     planSelectionRevisionRef.current++;
@@ -525,7 +532,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
     return {
       zoom: z,
       bounds: b,
-      center: state.properties.center,
+      center: [state.properties.center[0], state.properties.center[1]] as MapCoordinate,
       heading: state.properties.heading,
       pitch: state.properties.pitch,
       ...mapSizeRef.current,
@@ -868,14 +875,14 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   );
 
   return (
-    <MapMarkerSelectionContext.Provider value={isPlanMode ? activeSelectedPoint : null}>
+    <MapMarkerSelectionContext.Provider value={showingRoute ? 'hidden' : isPlanMode ? activeSelectedPoint : null}>
       <MapView
         ref={mapViewRef}
         style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
         styleURL={MAP_STYLES[styleIndex].url}
         localizeLabels={{ locale: mapLabelLocale }}
         compassEnabled
-        compassPosition={{ top: insets.top + MAP_COMPASS_TOP_OFFSET, right: 8 }}
+        compassPosition={{ top: insets.top + (showingRoute ? 8 : MAP_COMPASS_TOP_OFFSET), right: 8 }}
         scaleBarEnabled={true}
         scaleBarPosition={scaleBarPosition ?? { right: 0, bottom: 8 }}
         onLayout={({ nativeEvent: { layout } }) => {
@@ -899,6 +906,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
         }}
         onCameraChanged={handleCameraChanged}
         onMapIdle={() => {
+          onMapIdle?.();
           const pending = pendingVisibilityRef.current;
           if (!pending?.waitingForIdle || !pending.layout) return;
           pending.waitingForIdle = false;
@@ -906,7 +914,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
           handlePopupLayout(pending.request.id, pending.layout.width, pending.layout.height);
         }}
         onDidFinishLoadingMap={handleMapReady}
-        onPress={isPlanMode ? handlePlanMapPress : handleLocationMapPress}
+        onPress={showingRoute ? undefined : isPlanMode ? handlePlanMapPress : handleLocationMapPress}
       >
         <Camera
           ref={setCameraRef}
@@ -967,7 +975,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
         {!isPlanMode && loadedStyleIndex === styleIndex && (
           <BangumiIcons bangumis={bangumis} onIconPress={handleBangumiIconPress} />
         )}
-        {showPointImageMarkers && (
+        {showPointImageMarkers && !showingRoute && (
           <PointImageMarkers
             bangumis={bangumis}
             zoom={zoom}
@@ -985,6 +993,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
           <SelectedPlanMapPointLayer
             selected={selectedPointData}
             mapReady={loadedStyleIndex === styleIndex}
+            hidden={showingRoute}
             showImage={showPointImageMarkers}
             onHitRectsChange={(key, rects) => {
               selectedHitRectsRef.current = { key, rects };
@@ -997,6 +1006,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
             onPress={handlePointSelect}
           />
         )}
+        {showingRoute && planRouteLayer}
         {!isPlanMode && selectedPointData ? (
           <MarkerView
             // Keep the annotation's position and content together when changing points.

@@ -85,7 +85,7 @@ function createHarness() {
   });
 
   return {
-    render(selected, mapReady, showImage = true) {
+    render(selected, mapReady, showImage = true, hidden = false) {
       slots = layerSlots;
       cursor = 0;
       effects = [];
@@ -93,6 +93,7 @@ function createHarness() {
         selected,
         mapReady,
         showImage,
+        hidden,
         onHitRectsChange: (key, rects) => hitRects.push({ key, rects }),
       });
       assert.equal(tree.type, 'Fragment');
@@ -162,6 +163,20 @@ const selected = {
   bangumi: { id: 10, color: '#123456' },
   point: { id: 'first', image: '/images/first.jpg', geo: [35, 139] },
 };
+
+test('a walking preview hides the selected symbol without replacing or refreshing its artwork', () => {
+  const app = createHarness();
+  const initial = app.render(selected, true);
+  app.flushFrames();
+  for (const hidden of [true, false]) {
+    const layer = app.render(selected, true, true, hidden);
+    assert.equal(layer.artwork.type, initial.artwork.type);
+    assert.equal(layer.artwork.key, initial.artwork.key);
+    assert.equal(layer.shapeSource.props.shape, initial.shapeSource.props.shape);
+    assert.equal(layer.shapeSource.props.children.props.style.iconOpacity, hidden ? 0 : 1);
+    assert.equal(app.pendingFrames, 0);
+  }
+});
 
 test('an initially selected point registers the native image before map readiness without loading artwork', () => {
   const app = createHarness();

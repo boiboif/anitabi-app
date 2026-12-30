@@ -12,11 +12,15 @@ import PlanMapPointCard, {
 } from '@/components/plan/plan-map-point-card';
 import PlanMapPointListSheet from '@/components/plan/plan-map-point-list-sheet';
 import type { PlanMapResolvedPoint } from '@/components/plan/plan-map-point-types';
+import PlanWalkingLayer from '@/components/plan/plan-walking-layer';
+import PlanWalkingPreview from '@/components/plan/plan-walking-preview';
 import { StrictButton as Button } from '@/components/ui/strict-button';
 import { useMapLocate } from '@/hooks/use-map-locate';
 import { useThemedMapStyle } from '@/hooks/use-themed-map-style';
+import { useWalkingPreview } from '@/hooks/use-walking-preview';
 import { MAP_CONTROL_HIT_SLOP, MAP_CONTROL_ICON_SIZE, MAP_TOP_CONTROLS_TOP_OFFSET } from '@/lib/constants';
 import { getPointFlyToZoom } from '@/lib/map-camera';
+import { getPointTitle } from '@/lib/localized-data';
 import { ICON_BUTTON_ICON_SIZE, SELECTED_MAP_POINT_DOT_DIAMETER } from '@/lib/ui-sizes';
 import type { Bangumi, Point } from '@/services/types';
 import type { MapPointReference, NearbyMapLocation } from '@/store/use-map-browse';
@@ -25,6 +29,7 @@ import { usePlans } from '@/store/use-plans';
 import { createBangumiPointLookup } from '@/utils/bangumi-point-lookup';
 import type { MapViewportState } from '@/utils/map-viewport';
 import { getPlanPointMembership } from '@/utils/plan-point-membership';
+import { getWalkingCamera } from '@/utils/walking-camera';
 import { TrueSheet } from '@lodev09/react-native-true-sheet';
 import type { Camera } from '@rnmapbox/maps';
 import { ArrowLeft, List } from '@/components/icons';
@@ -35,10 +40,12 @@ import { Pressable } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text, View, YStack } from 'tamagui';
 
-type CameraState = MapViewportState;
+type CameraState = MapViewportState & { heading?: number; pitch?: number };
+type PlanView = Pick<CameraState, 'center' | 'zoom' | 'heading' | 'pitch'>;
 
 const POINT_CAMERA_TOP_PADDING = 110;
 const POINT_CAMERA_BOTTOM_PADDING = 24;
+const BACK_BUTTON_SIZE = 40;
 const MAP_TAP_PAN_ONLY_ZOOM_THRESHOLD = 17;
 const CARD_LIST_KEEP_ZOOM_THRESHOLD = 18;
 const KEEP_ZOOM_VIEWPORT_MARGIN_RATIO = 0.5;
@@ -96,7 +103,7 @@ function findCircularPoint(
 }
 
 export default function PlanMapScreen() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { planId, bangumiId, pointId } = useLocalSearchParams<{
     planId: string;
     bangumiId?: string;
@@ -106,8 +113,18 @@ export default function PlanMapScreen() {
   const insets = useSafeAreaInsets();
   const cameraRef = useRef<Camera>(null);
   const currentViewportRef = useRef<CameraState | null>(null);
+  // During a flight the live viewport still belongs to the previous point or route.
+  const pendingPlanView = useRef<PlanView | null>(null);
+  const clearPlanTarget = useCallback(() => {
+    pendingPlanView.current = null;
+  }, []);
   const pointListSheetRef = useRef<TrueSheet>(null);
-  const { handleLocate, isLocating, isLocationPuckActive, locationPuckRevision } = useMapLocate(cameraRef);
+  // Opening a plan or launching the external map must not prompt for location.
+  const { handleLocate, getWalkingOrigin, isLocating, isLocationPuckActive, locationPuckRevision } = useMapLocate(
+    cameraRef,
+    clearPlanTarget,
+    false,
+  );
   const initialCameraApplied = useRef(false);
   const [isMapReady, setIsMapReady] = useState(false);
   const [styleIndex, setStyleIndex] = useThemedMapStyle();
@@ -116,6 +133,9 @@ export default function PlanMapScreen() {
   const [selectedBangumiIds, setSelectedBangumiIds] = useState<number[]>([]);
   const [cameraState, setCameraState] = useState<CameraState>({ zoom: 4.6, bounds: null });
   const [pointCardHeight, setPointCardHeight] = useState(PLAN_MAP_POINT_CARD_FALLBACK_HEIGHT);
+  const [mapSize, setMapSize] = useState({ width: 0, height: 0 });
+  const [previewLayout, setPreviewLayout] = useState<{ height: number; ready: boolean } | null>(null);
+  const savedView = useRef<{ pointKey: string; viewport: PlanView | null } | null>(null);
   const plan = usePlans((state) => state.plans.find((item) => item.id === planId));
   const togglePoint = usePlans((state) => state.togglePoint);
   const data = useMapData((state) => state.data);
@@ -176,9 +196,19 @@ export default function PlanMapScreen() {
     [resolvedPlanPoints, selectedPoint],
   );
 
-  const bottomOverlayHeight = selectedResolvedPoint
-    ? pointCardHeight + insets.bottom + PLAN_MAP_POINT_CARD_BOTTOM_OFFSET
-    : 0;
+  const { preview, request, close, focusStep } = useWalkingPreview({
+    planId,
+    pointKey: selectedResolvedPoint?.item.key,
+    destination: selectedResolvedPoint?.point.geo,
+    language: i18n.resolvedLanguage ?? i18n.language,
+    getWalkingOrigin,
+  });
+  const previewTitle =
+    preview && selectedResolvedPoint
+      ? getPointTitle(selectedResolvedPoint.point, i18n.resolvedLanguage) || t('unnamedLocation')
+      : '';
+  const cardBottom = insets.bottom + PLAN_MAP_POINT_CARD_BOTTOM_OFFSET;
+  const bottomOverlayHeight = selectedResolvedPoint ? pointCardHeight + cardBottom : 0;
 
   const navigationPoints = useMemo(() => {
     const incompletePoints = resolvedPlanPoints.filter((resolved) => !resolved.item.completed);
@@ -215,9 +245,14 @@ export default function PlanMapScreen() {
 
     const initialPoint = findPoint(bangumis, initialPointReference);
     if (initialPoint) {
+      const target: PlanView = {
+        center: [initialPoint.geo[1], initialPoint.geo[0]],
+        zoom: getPointFlyToZoom(initialPoint.density),
+      };
+      pendingPlanView.current = target;
       camera.setCamera({
-        centerCoordinate: [initialPoint.geo[1], initialPoint.geo[0]],
-        zoomLevel: getPointFlyToZoom(initialPoint.density),
+        centerCoordinate: target.center,
+        zoomLevel: target.zoom,
         animationMode: 'flyTo',
         padding: {
           paddingTop: insets.top + POINT_CAMERA_TOP_PADDING,
@@ -271,21 +306,27 @@ export default function PlanMapScreen() {
         currentZoom >= CARD_LIST_KEEP_ZOOM_THRESHOLD &&
         isPointNearViewport(resolved.point, viewport?.bounds ?? null);
       const panAtCurrentZoom = panOnly || keepZoomForCardList;
+      const target: PlanView = {
+        center: [resolved.point.geo[1], resolved.point.geo[0]],
+        zoom: panAtCurrentZoom ? currentZoom : getPointFlyToZoom(resolved.point.density),
+        heading: viewport?.heading,
+        pitch: viewport?.pitch,
+      };
+      pendingPlanView.current = target;
       cameraRef.current?.setCamera({
-        centerCoordinate: [resolved.point.geo[1], resolved.point.geo[0]],
-        zoomLevel: panAtCurrentZoom ? undefined : getPointFlyToZoom(resolved.point.density),
+        centerCoordinate: target.center,
+        zoomLevel: panAtCurrentZoom ? undefined : target.zoom,
         animationMode: source === 'map-tap' || keepZoomForCardList ? 'easeTo' : 'flyTo',
         animationDuration: panAtCurrentZoom ? 200 : 1000,
         padding: {
           paddingTop: insets.top + POINT_CAMERA_TOP_PADDING,
           paddingRight: 0,
-          paddingBottom:
-            pointCardHeight + insets.bottom + PLAN_MAP_POINT_CARD_BOTTOM_OFFSET + POINT_CAMERA_BOTTOM_PADDING,
+          paddingBottom: pointCardHeight + cardBottom + POINT_CAMERA_BOTTOM_PADDING,
           paddingLeft: 0,
         },
       });
     },
-    [insets.bottom, insets.top, pointCardHeight],
+    [cardBottom, insets.top, pointCardHeight],
   );
 
   const focusPoint = useCallback(
@@ -317,6 +358,84 @@ export default function PlanMapScreen() {
   const toggleSelectedPointCompleted = useCallback(() => {
     if (selectedResolvedPoint && plan) togglePoint(plan.id, selectedResolvedPoint.item.key);
   }, [plan, selectedResolvedPoint, togglePoint]);
+
+  function openPreview() {
+    if (!selectedResolvedPoint) return;
+    savedView.current = {
+      pointKey: selectedResolvedPoint.item.key,
+      viewport: pendingPlanView.current ?? (initialCameraApplied.current ? currentViewportRef.current : null),
+    };
+    setNearbyLocation(null);
+    setPreviewLayout(null);
+    void request();
+  }
+
+  function measurePreview(height: number) {
+    const ready = preview?.phase === 'ready';
+    setPreviewLayout((current) =>
+      current?.height === height && current.ready === ready ? current : { height, ready },
+    );
+  }
+
+  function collapseFocusedStep() {
+    // Keep the scale bar in place, but wait for the shorter card before fitting the overview.
+    setPreviewLayout((current) => current && { ...current, ready: false });
+    focusStep(null);
+  }
+
+  useEffect(() => {
+    const camera = cameraRef.current;
+    if (!camera || !isMapReady) return;
+    if (!preview) {
+      const saved = savedView.current;
+      savedView.current = null;
+      if (!saved || saved.pointKey !== selectedResolvedPoint?.item.key) return;
+      // A deep-linked point card can be tapped before the first camera event.
+      const previous = saved.viewport;
+      if (!previous?.center) {
+        refocusSelectedPoint();
+        return;
+      }
+      pendingPlanView.current = previous;
+      camera.setCamera({
+        centerCoordinate: previous.center,
+        zoomLevel: previous.zoom,
+        heading: previous.heading,
+        pitch: previous.pitch,
+        padding: {
+          paddingTop: insets.top + POINT_CAMERA_TOP_PADDING,
+          paddingRight: 0,
+          paddingBottom: bottomOverlayHeight + POINT_CAMERA_BOTTOM_PADDING,
+          paddingLeft: 0,
+        },
+        animationDuration: 400,
+        animationMode: 'easeTo',
+      });
+      return;
+    }
+    if (preview.phase !== 'ready' || !mapSize.width || !mapSize.height || !previewLayout?.ready) return;
+    camera.setCamera(
+      getWalkingCamera(preview, {
+        ...mapSize,
+        top: insets.top,
+        left: insets.left,
+        right: insets.right,
+        bottom: cardBottom + previewLayout.height,
+      }),
+    );
+  }, [
+    bottomOverlayHeight,
+    cardBottom,
+    insets.left,
+    insets.right,
+    insets.top,
+    isMapReady,
+    mapSize,
+    preview,
+    previewLayout,
+    refocusSelectedPoint,
+    selectedResolvedPoint?.item.key,
+  ]);
 
   const handlePointSelect = useCallback(
     (reference: MapPointReference) => {
@@ -361,116 +480,160 @@ export default function PlanMapScreen() {
   );
 
   return (
-    <View flex={1}>
+    <View
+      flex={1}
+      onLayout={({ nativeEvent: { layout } }) => {
+        const { width, height } = layout;
+        setMapSize((current) => (current.width === width && current.height === height ? current : { width, height }));
+      }}
+    >
       <Stack.Screen options={{ headerShown: false }} />
       {plan ? (
         <>
           <MapContainer
             ref={setCamera}
             mode="plan"
+            planRouteLayer={preview ? <PlanWalkingLayer preview={preview} title={previewTitle} /> : undefined}
             insets={insets}
             bangumis={bangumis}
             styleIndex={styleIndex}
-            show3DBuildings={show3DBuildings}
+            show3DBuildings={!preview && show3DBuildings}
             showPointImageMarkers={showPointImageMarkers}
             planPointImageZoomThreshold={
               plan.items.length > PLAN_IMAGE_POINT_COUNT_THRESHOLD ? LARGE_PLAN_IMAGE_ZOOM_THRESHOLD : undefined
             }
             planPointImageDensityZoomThreshold={LARGE_PLAN_IMAGE_DENSITY_ZOOM_THRESHOLD}
-            locationPuckActive={isLocationPuckActive}
+            locationPuckActive={isLocationPuckActive && preview?.phase !== 'ready'}
             locationPuckRevision={locationPuckRevision}
-            scaleBarPosition={{ left: 14, bottom: bottomOverlayHeight + 12 }}
+            scaleBarPosition={{
+              left: 14,
+              bottom: (preview && previewLayout ? cardBottom + previewLayout.height : bottomOverlayHeight) + 12,
+            }}
             onMapReady={() => setIsMapReady(true)}
             selectedPoint={selectedPoint}
             nearbyLocation={nearbyLocation}
             selectedBangumiIds={selectedBangumiIds}
             maxPointMarkerDiameter={SELECTED_MAP_POINT_DOT_DIAMETER - 2}
-            onPointSelect={handlePointSelect}
-            onNearbyLocationOpen={setNearbyLocation}
+            onPointSelect={preview ? undefined : handlePointSelect}
+            onNearbyLocationOpen={preview ? undefined : setNearbyLocation}
             onMapPress={handleMapPress}
-            onCameraChange={setCameraState}
+            onCameraChange={preview ? undefined : setCameraState}
             onViewportChange={(viewport) => {
               currentViewportRef.current = viewport;
             }}
+            onCameraGestureStart={clearPlanTarget}
+            onMapIdle={() => {
+              // A queued idle event from the previous camera can arrive after a new selection.
+              const target = pendingPlanView.current?.center;
+              const center = currentViewportRef.current?.center;
+              if (target && center && target.every((value, i) => Math.abs(value - center[i]) < 1e-6)) clearPlanTarget();
+            }}
           />
 
-          <YStack position="absolute" l="0" r="0" t={insets.top} z={20} pointerEvents="box-none">
-            <View h={40} l="13px" justify="center" pointerEvents="box-none">
-              <Button
-                variant="quiet"
-                circular
-                w={40}
-                h={40}
-                p="0"
-                icon={<ArrowLeft size={ICON_BUTTON_ICON_SIZE} strokeWidth={2.25} color="primary" />}
-                onPress={() => router.back()}
-                aria-label={t('backToPilgrimagePlans', { defaultValue: '返回巡礼计划' })}
+          <View position="absolute" l={preview ? insets.left + 13 : 13} t={insets.top} z={20} pointerEvents="box-none">
+            <Button
+              variant="quiet"
+              circular
+              w={BACK_BUTTON_SIZE}
+              h={BACK_BUTTON_SIZE}
+              p="0"
+              icon={<ArrowLeft size={ICON_BUTTON_ICON_SIZE} strokeWidth={2.25} color="primary" />}
+              onPress={preview ? close : () => router.back()}
+              aria-label={preview ? t('walking.back') : t('backToPilgrimagePlans', { defaultValue: '返回巡礼计划' })}
+            />
+          </View>
+
+          {/* Keep the carousel measurements and loaded images across preview transitions. */}
+          <View
+            position="absolute"
+            inset={0}
+            opacity={preview ? 0 : 1}
+            pointerEvents={preview ? 'none' : 'box-none'}
+            accessibilityElementsHidden={!!preview}
+            importantForAccessibility={preview ? 'no-hide-descendants' : 'auto'}
+          >
+            <YStack position="absolute" l="0" r="0" t={insets.top + BACK_BUTTON_SIZE} z={20} pointerEvents="box-none">
+              <MapTopBangumiIcons
+                bangumis={bangumis}
+                zoom={cameraState.zoom}
+                bounds={cameraState.bounds}
+                footprint={cameraState.footprint}
+                alwaysVisible
+                showOpenedBangumiDetails={false}
+                filter={{
+                  selectedBangumiIds,
+                  onToggleBangumi: handleToggleBangumi,
+                  onClear: () => setSelectedBangumiIds([]),
+                }}
               />
-            </View>
-            <MapTopBangumiIcons
-              bangumis={bangumis}
-              zoom={cameraState.zoom}
-              bounds={cameraState.bounds}
-              footprint={cameraState.footprint}
-              alwaysVisible
-              showOpenedBangumiDetails={false}
-              filter={{
-                selectedBangumiIds,
-                onToggleBangumi: handleToggleBangumi,
-                onClear: () => setSelectedBangumiIds([]),
-              }}
-            />
-          </YStack>
+            </YStack>
 
-          <YStack
-            r="7px"
-            p={MAP_CONTROL_HIT_SLOP}
-            position="absolute"
-            t={insets.top + MAP_TOP_CONTROLS_TOP_OFFSET}
-            z={20}
-            gap="13px"
-          >
-            <LayerSwitch styleIndex={styleIndex} onChange={setStyleIndex} />
-            <Building3DSwitch enabled={show3DBuildings} onChange={handle3DBuildingsChange} />
-            <PointImageMarkerSwitch visible={showPointImageMarkers} onChange={setShowPointImageMarkers} />
-          </YStack>
-
-          <YStack
-            r="7px"
-            p={MAP_CONTROL_HIT_SLOP}
-            position="absolute"
-            b={bottomOverlayHeight > 0 ? bottomOverlayHeight + 20 : insets.bottom + 24}
-            z={20}
-            gap="13px"
-          >
-            <Pressable
-              hitSlop={MAP_CONTROL_HIT_SLOP}
-              style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-              onPress={() => pointListSheetRef.current?.present()}
-              accessibilityRole="button"
-              accessibilityLabel={t('viewPlanLocations', { defaultValue: '查看计划点位' })}
+            <YStack
+              r="7px"
+              p={MAP_CONTROL_HIT_SLOP}
+              position="absolute"
+              t={insets.top + MAP_TOP_CONTROLS_TOP_OFFSET}
+              z={20}
+              gap="13px"
             >
-              <MapControlSurface>
-                <List size={MAP_CONTROL_ICON_SIZE} strokeWidth={2.1} color="color-11" />
-              </MapControlSurface>
-            </Pressable>
-            <LocateButton loading={isLocating} onPress={handleLocate} />
-          </YStack>
+              <LayerSwitch styleIndex={styleIndex} onChange={setStyleIndex} />
+              <Building3DSwitch enabled={show3DBuildings} onChange={handle3DBuildingsChange} />
+              <PointImageMarkerSwitch visible={showPointImageMarkers} onChange={setShowPointImageMarkers} />
+            </YStack>
 
-          {selectedResolvedPoint ? (
-            <PlanMapPointCard
+            <YStack
+              r="7px"
+              p={MAP_CONTROL_HIT_SLOP}
+              position="absolute"
+              b={bottomOverlayHeight > 0 ? bottomOverlayHeight + 20 : insets.bottom + 24}
+              z={20}
+              gap="13px"
+            >
+              <Pressable
+                hitSlop={MAP_CONTROL_HIT_SLOP}
+                style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                onPress={() => pointListSheetRef.current?.present()}
+                accessibilityRole="button"
+                accessibilityLabel={t('viewPlanLocations', { defaultValue: '查看计划点位' })}
+              >
+                <MapControlSurface>
+                  <List size={MAP_CONTROL_ICON_SIZE} strokeWidth={2.1} color="color-11" />
+                </MapControlSurface>
+              </Pressable>
+              <LocateButton loading={isLocating} onPress={handleLocate} />
+            </YStack>
+
+            {selectedResolvedPoint ? (
+              <PlanMapPointCard
+                resolved={selectedResolvedPoint}
+                previous={previousPoint}
+                next={nextPoint}
+                total={plan.items.length}
+                bottomInset={insets.bottom}
+                onPrevious={focusPreviousPoint}
+                onNext={focusNextPoint}
+                onRefocus={refocusSelectedPoint}
+                onPreviewWalk={openPreview}
+                onToggleCompleted={toggleSelectedPointCompleted}
+                onHeightChange={handlePointCardHeightChange}
+              />
+            ) : null}
+          </View>
+
+          {preview && selectedResolvedPoint && (
+            <PlanWalkingPreview
               resolved={selectedResolvedPoint}
-              previous={previousPoint}
-              next={nextPoint}
-              total={plan.items.length}
-              bottomInset={insets.bottom}
-              onPrevious={focusPreviousPoint}
-              onNext={focusNextPoint}
-              onRefocus={refocusSelectedPoint}
-              onToggleCompleted={toggleSelectedPointCompleted}
-              onHeightChange={handlePointCardHeightChange}
+              title={previewTitle}
+              preview={preview}
+              insets={insets}
+              bottom={cardBottom}
+              onClose={close}
+              onRetry={request}
+              onStep={focusStep}
+              onCollapseFocusedStep={collapseFocusedStep}
+              onHeightChange={measurePreview}
             />
-          ) : null}
+          )}
 
           <PlanMapPointListSheet
             ref={pointListSheetRef}

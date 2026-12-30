@@ -403,6 +403,33 @@ async function flush() {
   for (let i = 0; i < 24; i++) await Promise.resolve();
 }
 
+test('a plan walking preview invalidates in-flight taps and temporarily hides point interactions', async () => {
+  const h = createHarness('plan');
+  h.enablePlanNearby(reference('a'));
+  h.hitRects();
+  const projection = deferred();
+  h.setProject(() => projection.promise);
+  h.pointPress('b');
+  const layer = { type: 'WalkingLayer', props: {} };
+  const tree = h.update({ planRouteLayer: layer });
+  assert.equal(find(tree, 'WalkingLayer'), layer);
+  assert.equal(find(tree, 'Provider').props.value, 'hidden');
+  const marker = find(tree, 'SelectedPlanMapPointLayer').props;
+  assert.equal(marker.selected.point.id, 'a');
+  assert.equal(marker.hidden, true);
+  assert.equal(h.mapHandler, undefined);
+  assert.equal(h.imageHandler, undefined);
+  const restored = find(h.update({ planRouteLayer: undefined }), 'SelectedPlanMapPointLayer').props;
+  assert.equal(restored.selected.point, marker.selected.point);
+  assert.equal(restored.hidden, false);
+  projection.resolve([100, 100]);
+  await flush();
+  assert.deepEqual(h.selected, []);
+  assert.ok(h.imageHandler);
+  assert.ok(h.mapHandler);
+  assert.deepEqual(plain(h.planSelectedPoint), reference('a'));
+});
+
 function assertGeo(actual, expected) {
   assert.ok(Math.abs(actual[0] - expected[0]) < 1e-10);
   assert.ok(Math.abs(actual[1] - expected[1]) < 1e-10);
@@ -520,6 +547,16 @@ test('gesture camera events notify the owner while programmatic events do not', 
   assert.equal(gestures, 0);
   h.moveCamera();
   assert.equal(gestures, 1);
+});
+
+test('plan camera idle notifies the owner without waiting for a browse popup', () => {
+  const h = createHarness('plan');
+  let idle = 0;
+  h.update({ onMapIdle: () => { idle++; } });
+  h.changeCamera();
+  assert.equal(idle, 0);
+  h.idleCamera();
+  assert.equal(idle, 1);
 });
 
 test('interrupted photo selection checks after camera events stop without map idle', async () => {

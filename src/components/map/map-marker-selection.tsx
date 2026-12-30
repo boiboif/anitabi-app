@@ -6,14 +6,19 @@ import { createContext, useContext, useMemo, type ComponentProps } from 'react';
 type MarkerFilter = ComponentProps<typeof SymbolLayer>['filter'];
 
 // Keep the sources stable while removing the selected feature from rendering and hit testing.
-export const MapMarkerSelectionContext = createContext<MapPointReference | null>(null);
+export const MapMarkerSelectionContext = createContext<MapPointReference | 'hidden' | null>(null);
+const HIDDEN_FILTER: MarkerFilter = ['literal', false];
 
 function useSelectedPointFilter(filter: MarkerFilter): MarkerFilter {
   const selected = useContext(MapMarkerSelectionContext);
-  const bangumiId = selected?.bangumiId;
-  const pointId = selected?.pointId;
+  const bangumiId = selected === 'hidden' ? undefined : selected?.bangumiId;
+  const pointId = selected === 'hidden' ? undefined : selected?.pointId;
   // Keep the native layer filter stable across camera-driven renders.
-  return useMemo(() => getUnselectedMapPointFilter(filter, bangumiId, pointId), [filter, bangumiId, pointId]);
+  const unselected = useMemo(
+    () => getUnselectedMapPointFilter(filter, bangumiId, pointId),
+    [filter, bangumiId, pointId],
+  );
+  return selected === 'hidden' ? HIDDEN_FILTER : unselected;
 }
 
 export function SelectableCircleLayer({ filter, ...props }: ComponentProps<typeof CircleLayer>) {

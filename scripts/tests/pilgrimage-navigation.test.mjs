@@ -174,14 +174,22 @@ test('map preference hydrates synchronously and persists selection', () => {
   );
 });
 
-function navigationButton(platform, map, open = async () => {}, props = { point: { id: 'point', geo: [35.7, 139.7] } }) {
+function navigationButton(
+  platform,
+  map,
+  open = async () => {},
+  props = { point: { id: 'point', geo: [35.7, 139.7] } },
+) {
   const opens = [];
   const alerts = [];
   const jsx = (type, props) => ({ type, props });
   const { default: Button } = loadModule('../../src/components/point/point-navigation-button.tsx', {
     '@/lib/pilgrimage-navigation': navigation,
+    '@/lib/ui-sizes': { BLOCK_BUTTON_ICON_SIZE: 16 },
+    '@/components/ui/strict-button': { StrictButton: 'Button' },
     '@/store/use-pilgrimage-preferences': { usePilgrimagePreferences: (select) => select({ navigationMap: map }) },
     '@/components/icons': { Navigation: 'Navigation' },
+    '@/components/point/walk-icon': { default: 'WalkIcon' },
     react: { useRef: (current) => ({ current }) },
     'react-native': {
       Platform: { OS: platform },
@@ -197,11 +205,74 @@ function navigationButton(platform, map, open = async () => {}, props = { point:
     'react-i18next': {
       useTranslation: () => ({ t: (key, options) => (options?.map ? `${key}:${options.map}` : key) }),
     },
-    tamagui: { useTheme: () => ({ primary: { val: 'purple' } }), View: 'View' },
+    tamagui: { useTheme: () => ({ background: { val: 'white' } }), View: 'View', XStack: 'XStack' },
     'react/jsx-runtime': { jsx, jsxs: jsx },
   });
   return { tree: Button(props), opens, alerts };
 }
+
+test('plan navigation separates the in-app preview from direct external walking directions', async () => {
+  let previews = 0;
+  let stopped = 0;
+  const event = { stopPropagation: () => stopped++ };
+  const { tree, opens } = navigationButton('ios', 'appleMaps', undefined, {
+    point: { geo: [35.7, 139.7] },
+    onPreviewWalk: () => previews++,
+  });
+  const buttons = tree.props.children.filter((item) => item.props.accessibilityRole === 'button');
+  assert.equal(buttons.length, 2);
+  assert.equal(tree.props.h, 44);
+  assert.ok(buttons.every(({ props }) => props.flex === 1 && props.h === '100%'));
+  const background = tree.props.children.find(({ props }) => props.bg === 'primary');
+  assert.equal(background.props.pointerEvents, 'none');
+  assert.equal(background.props.position, 'absolute');
+  assert.equal(background.props.b, '1');
+  assert.equal(background.props.t, background.props.b);
+  const [preview, external] = buttons;
+  assert.equal(preview.props.accessibilityLabel, 'walking.preview');
+  assert.equal(external.props.accessibilityLabel, 'walking.external:appleMaps');
+  preview.props.onPress(event);
+  assert.equal(previews, 1);
+  assert.deepEqual(opens, []);
+  await external.props.onPress(event);
+  assert.equal(previews, 1);
+  assert.deepEqual(opens, ['maps://?daddr=35.7,139.7&dirflg=w']);
+  assert.equal(stopped, 2);
+});
+
+test('the external fallback leaves preview only after a successful native launch', async () => {
+  let exits = 0;
+  const props = { point: { geo: [35.7, 139.7] }, showLabel: true, onOpened: () => exits++ };
+  const event = { stopPropagation() {} };
+  const failed = navigationButton(
+    'android',
+    'googleMaps',
+    async () => {
+      throw new Error('No map installed');
+    },
+    props,
+  );
+  await failed.tree.props.onPress(event);
+  assert.equal(exits, 0);
+  const success = navigationButton('android', 'googleMaps', undefined, props);
+  assert.equal(success.tree.type, 'Button');
+  assert.equal(success.tree.props.size, 'md');
+  assert.equal(success.tree.props['aria-label'], 'navigateWithMap:googleMaps');
+  const launch = success.tree.props.onPress(event);
+  assert.equal(exits, 0);
+  await launch;
+  assert.equal(exits, 1);
+});
+
+test('the nearby popup keeps its compact navigation action', () => {
+  const { tree } = navigationButton('android', 'googleMaps', undefined, {
+    mapCoordinate: [35.7, 139.7],
+    showLabel: true,
+    compact: true,
+  });
+  assert.equal(tree.type, 'Pressable');
+  assert.equal(tree.props.accessibilityLabel, 'navigateWithMap:googleMaps');
+});
 
 test('navigation buttons directly open the selected app URL without location or permission dependencies', async () => {
   for (const platform of ['ios', 'android']) {
@@ -244,7 +315,12 @@ test('the geographic origin from a map click navigates, but a point placeholder 
 });
 
 test('map coordinates still reject nonfinite and out-of-range latitude or longitude', async () => {
-  for (const mapCoordinate of [[NaN, 0], [0, Infinity], [91, 0], [0, 181]]) {
+  for (const mapCoordinate of [
+    [NaN, 0],
+    [0, Infinity],
+    [91, 0],
+    [0, 181],
+  ]) {
     const button = navigationButton('android', 'googleMaps', undefined, { mapCoordinate });
     await button.tree.props.onPress({ stopPropagation() {} });
     assert.equal(button.opens.length, 0);

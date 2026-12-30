@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, type LayoutChangeEvent } from 'react-native';
 import { Text, View, XStack, YStack } from 'tamagui';
 
-export const PLAN_MAP_POINT_CARD_FALLBACK_HEIGHT = 231;
+export const PLAN_MAP_POINT_CARD_FALLBACK_HEIGHT = 237;
 export const PLAN_MAP_POINT_CARD_BOTTOM_OFFSET = 24;
 
 type Props = {
@@ -26,6 +26,7 @@ type Props = {
   onNext: () => void;
   onRefocus: () => void;
   onToggleCompleted: () => void;
+  onPreviewWalk: () => void;
   onHeightChange?: (height: number) => void;
 };
 
@@ -175,6 +176,7 @@ function PlanMapPointCard({
   onNext,
   onRefocus,
   onToggleCompleted,
+  onPreviewWalk,
   onHeightChange,
 }: Props) {
   const { t } = useTranslation();
@@ -242,7 +244,7 @@ function PlanMapPointCard({
         </XStack>
       </View>
 
-      <XStack h={38} items="center" px="2-5">
+      <XStack h={44} items="center" px="2-5">
         <XStack flex={1} items="center" justify="center">
           <IconButton label={t('refocusSelectedLocation', { defaultValue: '回到当前点位' })} onPress={onRefocus}>
             <Flag size={22} strokeWidth={2.15} color="primary" />
@@ -251,10 +253,6 @@ function PlanMapPointCard({
         <View w="0-5" h={16} bg="color-5" opacity={0.3} />
         <XStack flex={1} items="center" justify="center">
           <ComparisonCameraButton point={point} bangumi={bangumi} compact compactSize={42} bare />
-        </XStack>
-        <View w="0-5" h={16} bg="color-5" opacity={0.3} />
-        <XStack flex={1} items="center" justify="center">
-          <PointNavigationButton point={point} compact compactSize={42} bare />
         </XStack>
         <View w="0-5" h={16} bg="color-5" opacity={0.3} />
         <XStack flex={1} items="center" justify="center">
@@ -278,6 +276,7 @@ function PlanMapPointCard({
             </View>
           </Pressable>
         </XStack>
+        <PointNavigationButton point={point} onPreviewWalk={onPreviewWalk} />
       </XStack>
     </YStack>
   );

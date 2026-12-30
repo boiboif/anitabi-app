@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: November 4, 2026
+Last updated December 29, 2026
 
 This policy explains how Anitabi App and the project website handle information related to their use.
 
@@ -16,7 +16,7 @@ Uninstalling the app or clearing its data may delete this content. Your device's
 
 The app requests permissions only when you use the corresponding feature:
 
-- **Location**: Shows your position on the map and calculates straight-line distances to plan locations on your device when you choose to view them by distance.
+- **Location** is used to show your position on the map, calculate straight-line distances on your device when sorting plan locations by distance, and plan walking routes from your current location.
 - **Camera**: Captures pilgrimage comparison photos and scans pilgrimage-plan QR codes.
 - **Photos and media library**: Selects reference images and saves generated images.
 
@@ -29,7 +29,7 @@ Viewing plan locations by distance requests foreground location permission separ
 The app connects to the following third-party services:
 
 - **anitabi.cn**: Provides location, anime, and image data.
-- **Mapbox**: Loads the map.
+- **Mapbox** provides maps and walking directions. When you request a walking route preview on the plan map or retry, the app sends your current coordinates and the destination coordinates to Mapbox to calculate the route. Viewing steps and adjusting the map do not send new routing requests. The app does not save a record of your movements.
 - **Sentry**: Receives technical diagnostics such as crashes, performance data, app version, and device type. Default transmission of personally identifiable information (PII) is disabled.
 
 These services may process necessary network information such as IP addresses, request times, and device types according to their own privacy policies.
