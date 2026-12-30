@@ -3,7 +3,10 @@ import type { Bangumi, Point } from '../services/types';
 export type SelectedMapPointData = { point: Point; bangumi: Bangumi };
 
 /** Selection updates serialize at most one feature, independent of the ordinary marker dataset. */
-export function getSelectedMapPointSource(selected?: SelectedMapPointData | null): GeoJSON.FeatureCollection {
+export function getSelectedMapPointSource(
+  selected?: SelectedMapPointData | null,
+  iconImage?: string,
+): GeoJSON.FeatureCollection {
   const features: GeoJSON.Feature[] = [];
   if (selected) {
     const { point, bangumi } = selected;
@@ -12,7 +15,12 @@ export function getSelectedMapPointSource(selected?: SelectedMapPointData | null
       features.push({
         type: 'Feature',
         geometry: { type: 'Point', coordinates: [longitude, latitude] },
-        properties: { id: point.id, bangumiId: bangumi.id, color: bangumi.color },
+        properties: {
+          id: point.id,
+          bangumiId: bangumi.id,
+          color: bangumi.color,
+          ...(iconImage && { iconImage }),
+        },
       });
     }
   }

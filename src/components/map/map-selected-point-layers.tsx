@@ -1,22 +1,28 @@
+import { useSelectedMapThumbnail } from '@/hooks/use-map-thumbnails';
 import { MAP_MARKER_HITBOX, SELECTED_MAP_POINT_LAYER_ID } from '@/lib/constants';
 import { SELECTED_MAP_POINT_DOT_DIAMETER } from '@/lib/ui-sizes';
 import { buildImageUrl } from '@/services/handlers';
 import type { Bangumi, Point } from '@/services/types';
-import { getMapPointCircleStyle } from '@/utils/map-point-style';
+import {
+  getMapPointCircleStyle,
+  getPointImageId,
+  PLAN_POINT_STROKE_WIDTH,
+  POINT_IMAGE_HEIGHT,
+  POINT_IMAGE_OFFSET_Y,
+  POINT_IMAGE_RADIUS,
+  POINT_IMAGE_SCALE,
+  POINT_IMAGE_STYLE,
+  POINT_IMAGE_WIDTH,
+} from '@/utils/map-point-style';
 import { getSelectedMapPointSource, type SelectedMapPointData } from '@/utils/selected-map-point-source';
 import { CircleLayer, Images, Image as MapboxImage, ShapeSource, SymbolLayer } from '@rnmapbox/maps';
-import { useCallback, useEffect, useMemo, useRef, type ComponentRef } from 'react';
-import { useTranslation } from 'react-i18next';
-import { Image, type LayoutRectangle } from 'react-native';
-import { Text, useTheme, View, YStack } from 'tamagui';
+import { useLayoutEffect, useMemo, useRef, type ComponentRef } from 'react';
+import { useTheme, View } from 'tamagui';
 
 export type MarkerHitRect = { left: number; top: number; right: number; bottom: number };
 
-// The artwork ends at the dot's bottom, but the map coordinate belongs at its center.
-const SELECTED_PLAN_ICON_OFFSET_Y = SELECTED_MAP_POINT_DOT_DIAMETER / 2;
-
-export function getSelectedPlanMarkerKey(bangumiId: number, pointId: string, showImage: boolean): string {
-  return `${bangumiId}:${pointId}:${showImage}`;
+export function getSelectedPlanMarkerKey(bangumiId: number, pointId: string, showImage: boolean, image?: string): string {
+  return JSON.stringify([bangumiId, pointId, showImage, showImage ? image : null]);
 }
 
 type BrowseLayerProps = {
@@ -42,199 +48,130 @@ export function SelectedMapPointLayer({ selected, maxVisualDiameter, onPress }: 
   );
 }
 
-type ArtworkProps = {
-  point: Point;
-  bangumi: Bangumi;
-  showImage: boolean;
-  onRendered: () => void;
-  onHitRectsChange: (rects: MarkerHitRect[]) => void;
-};
-
-/** Offscreen artwork for the selected map symbol. Each visible part has its own bounds relative to the bottom-center anchor. */
-function SelectedMapPointArtwork({ point, bangumi, showImage, onRendered, onHitRectsChange }: ArtworkProps) {
-  const { t } = useTranslation();
-  const hasImage = Boolean(point.image && showImage);
-  const rootLayoutRef = useRef<LayoutRectangle | null>(null);
-  const imageLayoutRef = useRef<LayoutRectangle | null>(null);
-  const detailsLayoutRef = useRef<LayoutRectangle | null>(null);
-  const labelLayoutRef = useRef<LayoutRectangle | null>(null);
-  const dotLayoutRef = useRef<LayoutRectangle | null>(null);
-  const reportHitRects = () => {
-    const root = rootLayoutRef.current;
-    const details = detailsLayoutRef.current;
-    const label = labelLayoutRef.current;
-    const dot = dotLayoutRef.current;
-    if (!root || !details || !label || !dot) return;
-    const image = hasImage ? imageLayoutRef.current : null;
-    if (hasImage && !image) return;
-    const toHitRect = (layout: LayoutRectangle, offsetX = 0, offsetY = 0): MarkerHitRect => {
-      const left = offsetX + layout.x - root.width / 2;
-      const top = offsetY + layout.y - root.height + SELECTED_PLAN_ICON_OFFSET_Y;
-      return { left, top, right: left + layout.width, bottom: top + layout.height };
-    };
-    onHitRectsChange([
-      ...(image ? [toHitRect(image)] : []),
-      toHitRect(label, details.x, details.y),
-      toHitRect(dot, details.x, details.y),
-    ]);
-  };
-
-  return (
-    <YStack
-      collapsable={false}
-      items="center"
-      pointerEvents="none"
-      onLayout={(event) => {
-        rootLayoutRef.current = event.nativeEvent.layout;
-        reportHitRects();
-        onRendered();
-      }}
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-    >
-      {point.image && showImage ? (
-        <View
-          rounded={7}
-          overflow="hidden"
-          borderWidth={3}
-          borderColor="primary"
-          onLayout={(event) => {
-            imageLayoutRef.current = event.nativeEvent.layout;
-            reportHitRects();
-          }}
-        >
-          <Image
-            key={point.image}
-            source={{ uri: buildImageUrl(point.image, 'plan=h160') }}
-            // Share Mapbox's native image pipeline and Android's Fresco thumbnail cache.
-            resizeMode="cover"
-            resizeMethod="scale"
-            fadeDuration={0}
-            onLayout={onRendered}
-            onLoad={onRendered}
-            style={{ width: 120, aspectRatio: 16 / 9 }}
-          />
-        </View>
-      ) : null}
-      <YStack
-        items="center"
-        onLayout={(event) => {
-          detailsLayoutRef.current = event.nativeEvent.layout;
-          reportHitRects();
-        }}
-      >
-        <View
-          bg="primary"
-          rounded={26}
-          px="7px"
-          py="px"
-          mt={hasImage ? -3 : 0}
-          z={2}
-          onLayout={(event) => {
-            labelLayoutRef.current = event.nativeEvent.layout;
-            reportHitRects();
-          }}
-        >
-          <Text fontSize="caption" lineHeight="16px" fontWeight="700" color="white">
-            {t('currentLocation', { defaultValue: '当前点位' })}
-          </Text>
-        </View>
-        <View
-          w={SELECTED_MAP_POINT_DOT_DIAMETER}
-          h={SELECTED_MAP_POINT_DOT_DIAMETER}
-          rounded={26}
-          borderWidth={3}
-          borderColor="white"
-          mt={-2}
-          style={{ backgroundColor: bangumi.color || '#991b1b' }}
-          onLayout={(event) => {
-            dotLayoutRef.current = event.nativeEvent.layout;
-            reportHitRects();
-          }}
-        />
-      </YStack>
-    </YStack>
-  );
-}
-
-const IMAGE_ID = 'selected-plan-point-artwork';
+const CENTER_ID = 'selected-plan-dot-center';
+const PHOTO_ID = 'selected-plan-photo';
+const FRAME_ID = 'selected-plan-photo-frame';
+const BORDER = 3;
+const FRAME_WIDTH = POINT_IMAGE_WIDTH * POINT_IMAGE_SCALE + 2 * BORDER;
+const FRAME_HEIGHT = POINT_IMAGE_HEIGHT * POINT_IMAGE_SCALE + 2 * BORDER;
+const DOT_RADIUS = SELECTED_MAP_POINT_DOT_DIAMETER / 2;
+const CENTER_RADIUS = 3.5;
+// Mapbox multiplies iconOffset by iconSize. The unscaled frame extends outside the photo.
+const FRAME_BOTTOM = POINT_IMAGE_OFFSET_Y * POINT_IMAGE_SCALE + BORDER;
+const NO_TRANSITION = { duration: 0, delay: 0 };
 
 type PlanLayerProps = {
   selected: SelectedMapPointData | null;
-  mapReady: boolean;
+  styleIndex: number;
   hidden?: boolean;
   showImage: boolean;
   onHitRectsChange: (key: string, rects: MarkerHitRect[]) => void;
 };
 
-export function SelectedPlanMapPointLayer({ selected, mapReady, hidden, showImage, onHitRectsChange }: PlanLayerProps) {
-  const imageRef = useRef<ComponentRef<typeof MapboxImage>>(null);
-  const frameRef = useRef<number | null>(null);
-  const theme = useTheme();
-  const { t } = useTranslation();
-  const label = t('currentLocation', { defaultValue: '当前点位' });
-  const primary = theme.primary.val;
-  const selectedPointId = selected?.point.id;
-  const selectedBangumiId = selected?.bangumi.id;
-  const selectedImage = selected?.point.image;
-  const selectedColor = selected?.bangumi.color;
-  const artworkKey = selected ? getSelectedPlanMarkerKey(selected.bangumi.id, selected.point.id, showImage) : null;
-  const shape = useMemo(() => getSelectedMapPointSource(selected), [selected]);
-  const refreshArtwork = useCallback(() => {
-    if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
-    frameRef.current = requestAnimationFrame(() => {
-      frameRef.current = null;
-      imageRef.current?.refresh();
-    });
-  }, []);
+export function SelectedPlanMapPointLayer({ selected, styleIndex, hidden, showImage, onHitRectsChange }: PlanLayerProps) {
+  const primary = useTheme().primary.val;
+  // A style replacement can drop the offscreen texture without emitting a
+  // missing-image event. Recreate only this registration for the new style.
+  const frameImage = `${FRAME_ID}-${styleIndex}`;
+  const frameRef = useRef<ComponentRef<typeof MapboxImage>>(null);
+  const file = useSelectedMapThumbnail(
+    showImage && selected?.point.image ? buildImageUrl(selected.point.image, 'plan=h160') : undefined,
+  );
+  const iconImage = file ? getPointImageId(file) : undefined;
+  const shape = useMemo(() => getSelectedMapPointSource(selected, iconImage), [selected, iconImage]);
+  const key = selected
+    ? getSelectedPlanMarkerKey(selected.bangumi.id, selected.point.id, showImage, selected.point.image)
+    : null;
 
-  useEffect(() => {
-    if (selectedPointId !== undefined) refreshArtwork();
-    return () => {
-      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    };
-  }, [selectedPointId, selectedBangumiId, selectedImage, selectedColor, showImage, primary, label, refreshArtwork]);
+  useLayoutEffect(() => {
+    if (!key || hidden) return;
+    const rects = [{ left: -DOT_RADIUS, top: -DOT_RADIUS, right: DOT_RADIUS, bottom: DOT_RADIUS }];
+    if (iconImage) {
+      rects.push({
+        left: -FRAME_WIDTH / 2,
+        right: FRAME_WIDTH / 2,
+        top: FRAME_BOTTOM - FRAME_HEIGHT,
+        bottom: FRAME_BOTTOM,
+      });
+    }
+    onHitRectsChange(key, rects);
+  }, [key, hidden, iconImage, onHitRectsChange]);
+
+  useLayoutEffect(() => {
+    const request = requestAnimationFrame(() => frameRef.current?.refresh());
+    return () => cancelAnimationFrame(request);
+  }, [primary, frameImage]);
 
   return (
     <>
       <Images
+        key={frameImage}
         onImageMissing={(name) => {
-          if (name === IMAGE_ID) refreshArtwork();
+          if (name === frameImage) frameRef.current?.refresh();
         }}
       >
-        <MapboxImage name={IMAGE_ID} ref={imageRef}>
-          {/* Register the native image before replacing its child. On Android,
-              Fresco only loads once that child is attached to Mapbox's offscreen view. */}
-          {mapReady && selected && artworkKey ? (
-            <SelectedMapPointArtwork
-              key={artworkKey}
-              point={selected.point}
-              bangumi={selected.bangumi}
-              showImage={showImage}
-              onRendered={refreshArtwork}
-              onHitRectsChange={(rects) => onHitRectsChange(artworkKey, rects)}
-            />
-          ) : (
-            <View key="pending-artwork" collapsable={false} w={1} h={1} />
-          )}
+        <MapboxImage name={frameImage} ref={frameRef}>
+          <View
+            collapsable={false}
+            w={FRAME_WIDTH}
+            h={FRAME_HEIGHT}
+            rounded={POINT_IMAGE_RADIUS + BORDER}
+            borderWidth={BORDER}
+            borderColor="primary"
+          />
         </MapboxImage>
       </Images>
       <ShapeSource id="selected-map-point-source" shape={shape}>
-        <SymbolLayer
+        {/* All ordinary markers sit below this dot. Its photo and frame cover the upper edge. */}
+        <CircleLayer
           id={SELECTED_MAP_POINT_LAYER_ID}
           style={{
-            iconImage: IMAGE_ID,
-            iconSize: 1,
+            circleColor: primary,
+            circleRadius: DOT_RADIUS - PLAN_POINT_STROKE_WIDTH,
+            circleStrokeWidth: PLAN_POINT_STROKE_WIDTH,
+            circleStrokeColor: '#ffffff',
+            circlePitchAlignment: 'viewport',
+            circlePitchScale: 'viewport',
+            circleOpacity: hidden ? 0 : 1,
+            circleStrokeOpacity: hidden ? 0 : 1,
+            circleOpacityTransition: NO_TRANSITION,
+            circleStrokeOpacityTransition: NO_TRANSITION,
+          }}
+        />
+        <CircleLayer
+          id={CENTER_ID}
+          aboveLayerID={SELECTED_MAP_POINT_LAYER_ID}
+          style={{
+            circleColor: '#ffffff',
+            circleRadius: CENTER_RADIUS,
+            circlePitchAlignment: 'viewport',
+            circlePitchScale: 'viewport',
+            circleOpacity: hidden ? 0 : 1,
+            circleOpacityTransition: NO_TRANSITION,
+          }}
+        />
+        <SymbolLayer
+          id={PHOTO_ID}
+          aboveLayerID={CENTER_ID}
+          filter={['has', 'iconImage']}
+          style={{
+            ...POINT_IMAGE_STYLE,
+            iconOpacity: hidden ? 0 : 1,
+            iconOpacityTransition: NO_TRANSITION,
+          }}
+        />
+        <SymbolLayer
+          id={FRAME_ID}
+          aboveLayerID={PHOTO_ID}
+          filter={['has', 'iconImage']}
+          style={{
+            iconImage: frameImage,
             iconAnchor: 'bottom',
-            iconOffset: [0, SELECTED_PLAN_ICON_OFFSET_Y],
-            iconPitchAlignment: 'viewport',
-            iconRotationAlignment: 'viewport',
+            iconOffset: [0, FRAME_BOTTOM],
             iconAllowOverlap: true,
             iconIgnorePlacement: true,
-            // Keep the registered artwork while the route temporarily covers the plan.
             iconOpacity: hidden ? 0 : 1,
-            iconOpacityTransition: { duration: 0, delay: 0 },
+            iconOpacityTransition: NO_TRANSITION,
           }}
         />
       </ShapeSource>

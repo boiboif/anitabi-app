@@ -1,3 +1,4 @@
+import { useMapThumbnails } from '@/hooks/use-map-thumbnails';
 import {
   FILTER_MODE_MAP_ICON_ZOOM_THRESHOLD_SHOW_IMAGE,
   MAP_ICON_ZOOM_THRESHOLD_SHOW_IMAGE,
@@ -9,16 +10,20 @@ import type { Bangumi, Point } from '@/services/types';
 import { useMapBangumiFilter } from '@/store/use-map-bangumi-filter';
 import { useMapBrowse } from '@/store/use-map-browse';
 import { getStableMapImageSortKeys } from '@/utils/map-image-sort';
-import { Images, ShapeSource } from '@rnmapbox/maps';
+import { getPointImageId, POINT_IMAGE_STYLE } from '@/utils/map-point-style';
+import type { SelectedMapPointData } from '@/utils/selected-map-point-source';
+import { Images, ShapeSource, SymbolLayer } from '@rnmapbox/maps';
 import { useDebounce } from 'ahooks';
 import { memo, useMemo } from 'react';
+import { Platform } from 'react-native';
 import type { Bounds } from './map-container';
-import { SelectableSymbolLayer } from './map-marker-selection';
 
 const IMAGE_MARKER_UPDATE_DELAY_MS = 600;
 
 type Props = {
   bangumis: Bangumi[];
+  selected?: SelectedMapPointData | null;
+  paused?: boolean;
   zoom: number;
   bounds: Bounds | null;
   onPointSelect?: (point: Point, bangumi: Bangumi, screenPoint: { x: number; y: number }) => void;
@@ -42,8 +47,10 @@ type ImageMarkerIndex = {
   stableSortKeys: Uint32Array;
 };
 
+type ReadyImage = { candidate: ImageMarkerCandidate; iconImage: string };
+
 type LayerProps = {
-  visible: ImageMarkerCandidate[];
+  visible: ReadyImage[];
   bangumis: Bangumi[];
   onPointSelect?: Props['onPointSelect'];
   stableSortKeys: Uint32Array;
@@ -137,12 +144,9 @@ function getImageMarkerIndex(bangumis: Bangumi[]): ImageMarkerIndex {
 
 const PointImageLayer = memo(
   function PointImageLayer({ visible, bangumis, onPointSelect, stableSortKeys }: LayerProps) {
-    const imagesMap: Record<string, { uri: string }> = {};
     const features: GeoJSON.Feature[] = [];
-    for (const item of visible) {
-      const key = `point_img_${item.point.id}`;
+    for (const { candidate: item, iconImage } of visible) {
       const stableSortKey = stableSortKeys[item.order];
-      imagesMap[key] = { uri: item.imageUrl };
       features.push({
         type: 'Feature',
         geometry: {
@@ -152,7 +156,7 @@ const PointImageLayer = memo(
         properties: {
           id: item.point.id,
           bangumiId: item.bangumi.id,
-          iconImage: key,
+          iconImage,
           sortKey: stableSortKey ? stableSortKey - 1 : -item.point.geo[0],
         },
       });
@@ -183,24 +187,14 @@ const PointImageLayer = memo(
     };
 
     return (
-      <>
-        <Images images={imagesMap} />
-        <ShapeSource id="point-images-source" shape={geojson} onPress={handlePress} hitbox={{ width: 0, height: 0 }}>
-          <SelectableSymbolLayer
-            id="point-images-layer"
-            belowLayerID={SELECTED_MAP_POINT_LAYER_ID}
-            style={{
-              iconImage: ['get', 'iconImage'],
-              iconSize: 0.4,
-              iconAllowOverlap: true,
-              iconIgnorePlacement: true,
-              iconAnchor: 'bottom',
-              iconOffset: [0, -16],
-              symbolSortKey: ['get', 'sortKey'],
-            }}
-          />
-        </ShapeSource>
-      </>
+      <ShapeSource id="point-images-source" shape={geojson} onPress={handlePress} hitbox={{ width: 0, height: 0 }}>
+        {/* Keep the original sprite in place while the selection moves above it. */}
+        <SymbolLayer
+          id="point-images-layer"
+          belowLayerID={SELECTED_MAP_POINT_LAYER_ID}
+          style={{ ...POINT_IMAGE_STYLE, symbolSortKey: ['get', 'sortKey'] }}
+        />
+      </ShapeSource>
     );
   },
   (previous, next) =>
@@ -208,11 +202,29 @@ const PointImageLayer = memo(
     previous.onPointSelect === next.onPointSelect &&
     previous.stableSortKeys === next.stableSortKeys &&
     previous.visible.length === next.visible.length &&
-    previous.visible.every((item, index) => item === next.visible[index]),
+    previous.visible.every(({ candidate, iconImage }, index) =>
+      candidate === next.visible[index].candidate && iconImage === next.visible[index].iconImage,
+    ),
 );
+
+// RNMapbox's Android loader expects absolute paths for files. On iOS the
+// image loader consumes a URL. Both use the source's unscaled pixel dimensions.
+function localImage(file: string) {
+  const uri = Platform.OS === 'android' && file.startsWith('file://') ? decodeURIComponent(file.slice(7)) : file;
+  return { uri };
+}
+
+// RNMapbox iOS re-enqueues every {uri} in a changed dictionary. Android keeps
+// removed keys until the owning Images unmounts. Give each unique visible file
+// its own lifetime, independent of the points and layers referencing it.
+function ThumbnailImage({ file }: { file: string }) {
+  return <Images images={{ [getPointImageId(file)]: localImage(file) }} />;
+}
 
 export default function PointImageMarkers({
   bangumis,
+  selected,
+  paused = false,
   zoom,
   bounds,
   onPointSelect,
@@ -271,13 +283,38 @@ export default function PointImageMarkers({
     minimumImagePriority,
   ]);
 
-  if (!imageMarkerIndex || visible.length === 0) return null;
+  const selectedUrl = selected?.point.image ? buildImageUrl(selected.point.image, 'plan=h160') : undefined;
+  const files = useMapThumbnails(visible, selectedUrl, paused);
+  // Only registered photos contribute symbols or hit targets. In particular,
+  // a failed crop must never cover the ordinary circle with a blank rectangle.
+  const { images, ready } = useMemo(() => {
+    const images = new Set<string>();
+    const ready: ReadyImage[] = [];
+    for (const candidate of visible) {
+      const file = files.get(candidate.imageUrl);
+      if (!file) continue;
+      images.add(file);
+      ready.push({ candidate, iconImage: getPointImageId(file) });
+    }
+    return { images, ready };
+  }, [visible, files]);
+
+  // A plan selection can also lie outside the viewport or below the density threshold.
+  const selectedFile = selectedUrl && files.get(selectedUrl);
+  if (!ready.length && !selectedFile) return null;
+  const registeredImages = [...images];
+  if (selectedFile && !images.has(selectedFile)) registeredImages.push(selectedFile);
   return (
-    <PointImageLayer
-      visible={visible}
-      bangumis={bangumis}
-      onPointSelect={onPointSelect}
-      stableSortKeys={imageMarkerIndex.stableSortKeys}
-    />
+    <>
+      {registeredImages.map((file) => <ThumbnailImage key={file} file={file} />)}
+      {!paused && imageMarkerIndex && ready.length > 0 && (
+        <PointImageLayer
+          visible={ready}
+          bangumis={bangumis}
+          onPointSelect={onPointSelect}
+          stableSortKeys={imageMarkerIndex.stableSortKeys}
+        />
+      )}
+    </>
   );
 }

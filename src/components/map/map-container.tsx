@@ -299,8 +299,10 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   const planSelectionRevisionRef = useRef(0);
   const nextPlanNearbyLocationIdRef = useRef(1);
   const selectedHitRectsRef = useRef<{ key: string; rects: MarkerHitRect[] } | null>(null);
-  const selectedMarkerKey = selectedPointData && !showingRoute
-    ? getSelectedPlanMarkerKey(selectedPointData.bangumi.id, selectedPointData.point.id, showPointImageMarkers)
+  const selectedMarkerKey = isPlanMode && selectedPointData && !showingRoute
+    ? getSelectedPlanMarkerKey(
+        selectedPointData.bangumi.id, selectedPointData.point.id, showPointImageMarkers, selectedPointData.point.image,
+      )
     : null;
   const popupKey = !isPlanMode && selectedPointData
     ? JSON.stringify([selectedPointData.bangumi.id, selectedPointData.point.id, ...selectedPointData.point.geo])
@@ -482,14 +484,14 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   // ShapeSource serialize its entire GeoJSON even when the points are unchanged.
   // Publish only committed values, before native events can observe the new UI.
   useLayoutEffect(() => {
-    pointSelectionRef.current = {
+    pointSelectionRef.current = showingRoute ? null : {
       isPlanMode, selectedPointData, selectedPoint: selectedPoint ?? null,
       nearbyLocation: nearbyLocation ?? null, selectedMarkerKey, onPointSelect, onMapPress, onNearbyLocationOpen,
     };
     return () => {
       pointSelectionRef.current = null;
     };
-  }, [isPlanMode, onMapPress, onPointSelect, onNearbyLocationOpen, selectedMarkerKey, selectedPointData, selectedPoint, nearbyLocation]);
+  }, [isPlanMode, showingRoute, onMapPress, onPointSelect, onNearbyLocationOpen, selectedMarkerKey, selectedPointData, selectedPoint, nearbyLocation]);
 
   useEffect(() => {
     if (nearbyLocationId === undefined || !nearbyGeo) return;
@@ -518,8 +520,10 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
     const b = state.properties.bounds
       ? { ne: state.properties.bounds.ne as [number, number], sw: state.properties.bounds.sw as [number, number] }
       : null;
-    setZoom(z);
-    if (b) {
+    // Keep the pre-route thumbnail viewport pinned while the preview camera moves.
+    // Still report the live camera to the route and the parent below.
+    if (!showingRoute) setZoom(z);
+    if (!showingRoute && b) {
       setBounds((previous) =>
         previous?.ne[0] === b.ne[0] &&
         previous.ne[1] === b.ne[1] &&
@@ -537,7 +541,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
       pitch: state.properties.pitch,
       ...mapSizeRef.current,
     };
-  }, []);
+  }, [showingRoute]);
 
   const currentCameraStateRef = useRef<ReturnType<typeof updateCameraState> | null>(null);
   const lastReportedCameraStateRef = useRef<ReturnType<typeof updateCameraState> | null>(null);
@@ -710,6 +714,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
 
   const handlePlanPointSelect = useCallback(
     (point: Bangumi['points'][number], bangumi: Bangumi, screenPoint?: { x: number; y: number }) => {
+      if (!pointSelectionRef.current?.isPlanMode) return;
       const pressRevision = ++browsePressRevisionRef.current;
       const reference = { bangumiId: bangumi.id, pointId: point.id };
       if (!screenPoint) {
@@ -835,6 +840,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
 
   const handlePlanMapPress = useCallback(
     (event: GeoJSON.Feature<GeoJSON.Point, { screenPointX: number; screenPointY: number }>) => {
+      if (!pointSelectionRef.current?.isPlanMode) return;
       const pressRevision = ++browsePressRevisionRef.current;
       const planSelectionRevision = planSelectionRevisionRef.current;
       const map = mapViewRef.current;
@@ -964,6 +970,18 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
           />
         )}
         {show3DBuildings && <Map3DBuildings styleIndex={styleIndex} />}
+        {/* Register the plan's ordering anchor before the layers that use it as belowLayerID. */}
+        {isPlanMode && (
+          <SelectedPlanMapPointLayer
+            selected={selectedPointData}
+            styleIndex={styleIndex}
+            hidden={showingRoute}
+            showImage={showPointImageMarkers}
+            onHitRectsChange={(key, rects) => {
+              selectedHitRectsRef.current = { key, rects };
+            }}
+          />
+        )}
         <MapMarkers
           bangumis={bangumis}
           selectedBangumiIds={isPlanMode ? (selectedBangumiIds ?? []) : undefined}
@@ -975,9 +993,11 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
         {!isPlanMode && loadedStyleIndex === styleIndex && (
           <BangumiIcons bangumis={bangumis} onIconPress={handleBangumiIconPress} />
         )}
-        {showPointImageMarkers && !showingRoute && (
+        {showPointImageMarkers && (
           <PointImageMarkers
             bangumis={bangumis}
+            selected={isPlanMode ? selectedPointData : null}
+            paused={showingRoute}
             zoom={zoom}
             bounds={bounds}
             selectedBangumiIds={isPlanMode ? (selectedBangumiIds ?? []) : undefined}
@@ -985,21 +1005,11 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
             ignoreZoomThreshold={isPlanMode && planPointImageZoomThreshold === undefined}
             zoomThresholdOverride={isPlanMode ? planPointImageZoomThreshold : undefined}
             densityZoomThresholdOverride={isPlanMode ? planPointImageDensityZoomThreshold : undefined}
-            onPointSelect={handlePointSelect}
+            onPointSelect={showingRoute ? undefined : handlePointSelect}
           />
         )}
 
-        {isPlanMode ? (
-          <SelectedPlanMapPointLayer
-            selected={selectedPointData}
-            mapReady={loadedStyleIndex === styleIndex}
-            hidden={showingRoute}
-            showImage={showPointImageMarkers}
-            onHitRectsChange={(key, rects) => {
-              selectedHitRectsRef.current = { key, rects };
-            }}
-          />
-        ) : (
+        {!isPlanMode && (
           <SelectedMapPointLayer
             selected={selectedPointData}
             maxVisualDiameter={maxPointMarkerDiameter}

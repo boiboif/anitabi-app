@@ -1,15 +1,15 @@
 import type { MapPointReference } from '@/store/use-map-browse';
 import { getUnselectedMapPointFilter } from '@/utils/map-point-style';
-import { CircleLayer, SymbolLayer } from '@rnmapbox/maps';
+import { CircleLayer } from '@rnmapbox/maps';
 import { createContext, useContext, useMemo, type ComponentProps } from 'react';
 
-type MarkerFilter = ComponentProps<typeof SymbolLayer>['filter'];
+type MarkerFilter = ComponentProps<typeof CircleLayer>['filter'];
 
-// Keep the sources stable while removing the selected feature from rendering and hit testing.
+// Only the ordinary dot needs to be excluded. Photos keep their original placement.
 export const MapMarkerSelectionContext = createContext<MapPointReference | 'hidden' | null>(null);
 const HIDDEN_FILTER: MarkerFilter = ['literal', false];
 
-function useSelectedPointFilter(filter: MarkerFilter): MarkerFilter {
+export function SelectableCircleLayer({ filter, ...props }: ComponentProps<typeof CircleLayer>) {
   const selected = useContext(MapMarkerSelectionContext);
   const bangumiId = selected === 'hidden' ? undefined : selected?.bangumiId;
   const pointId = selected === 'hidden' ? undefined : selected?.pointId;
@@ -18,15 +18,5 @@ function useSelectedPointFilter(filter: MarkerFilter): MarkerFilter {
     () => getUnselectedMapPointFilter(filter, bangumiId, pointId),
     [filter, bangumiId, pointId],
   );
-  return selected === 'hidden' ? HIDDEN_FILTER : unselected;
-}
-
-export function SelectableCircleLayer({ filter, ...props }: ComponentProps<typeof CircleLayer>) {
-  const selectedFilter = useSelectedPointFilter(filter);
-  return <CircleLayer {...props} filter={selectedFilter} />;
-}
-
-export function SelectableSymbolLayer({ filter, ...props }: ComponentProps<typeof SymbolLayer>) {
-  const selectedFilter = useSelectedPointFilter(filter);
-  return <SymbolLayer {...props} filter={selectedFilter} />;
+  return <CircleLayer {...props} filter={selected === 'hidden' ? HIDDEN_FILTER : unselected} />;
 }

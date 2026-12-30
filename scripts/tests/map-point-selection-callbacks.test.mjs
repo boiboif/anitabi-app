@@ -149,8 +149,8 @@ function createHarness(mode = 'plan') {
     },
     useState(initial) {
       const index = cursor++;
-      draftSlots[index] ??= { value: typeof initial === 'function' ? initial() : initial };
-      return [draftSlots[index].value, () => {}];
+      const slot = draftSlots[index] ??= { value: typeof initial === 'function' ? initial() : initial };
+      return [slot.value, (next) => { slot.value = typeof next === 'function' ? next(slot.value) : next; }];
     },
     useMemo: memo,
     useCallback: (callback, deps) => memo(() => callback, deps),
@@ -276,6 +276,7 @@ function createHarness(mode = 'plan') {
   commit();
 
   return {
+    initialTree: tree,
     advanceTime,
     render,
     commit,
@@ -403,6 +404,51 @@ async function flush() {
   for (let i = 0; i < 24; i++) await Promise.resolve();
 }
 
+test('the first plan render registers the selected layer before both ordinary layers', () => {
+  const h = createHarness('plan');
+  const tree = h.initialTree;
+  const layers = find(tree, 'MapView').props.children.map((child) => child?.type);
+  const anchor = layers.indexOf('SelectedPlanMapPointLayer');
+  assert.ok(anchor >= 0 && anchor < layers.indexOf('MapMarkers'));
+  assert.ok(anchor < layers.indexOf('PointImageMarkers'));
+
+  const first = find(tree, 'SelectedPlanMapPointLayer').props;
+  assert.equal(first.selected.point.id, 'a');
+  assert.equal(first.hidden, false);
+  assert.equal(first.showImage, true);
+  assert.equal(find(tree, 'PointImageMarkers').props.selected, first.selected);
+  const switched = h.update({ selectedPoint: reference('c') });
+  const next = find(switched, 'SelectedPlanMapPointLayer').props;
+  assert.equal(next.selected.point.id, 'c');
+  assert.equal(find(switched, 'PointImageMarkers').props.selected, next.selected);
+});
+
+test('the plan image switch hides thumbnails while preserving the current point', () => {
+  const h = createHarness('plan');
+  const disabled = h.update({ showPointImageMarkers: false });
+  const marker = find(disabled, 'SelectedPlanMapPointLayer').props;
+  assert.equal(marker.showImage, false);
+  assert.equal(marker.selected.point.id, 'a');
+  assert.equal(find(disabled, 'PointImageMarkers'), undefined);
+  assert.ok(find(disabled, 'MapMarkers'));
+  const enabled = h.update({ showPointImageMarkers: true });
+  assert.equal(find(enabled, 'SelectedPlanMapPointLayer').props.showImage, true);
+  assert.equal(find(enabled, 'PointImageMarkers').props.selected.point, marker.selected.point);
+  const cleared = h.update({ selectedPoint: null });
+  assert.equal(find(cleared, 'SelectedPlanMapPointLayer').props.selected, null);
+  assert.equal(find(cleared, 'PointImageMarkers').props.selected, null);
+});
+
+test('browse thumbnails do not inherit the plan selection or the browse popup', () => {
+  const h = createHarness('browse');
+  h.setBrowseState({ selectedMapPoint: reference('b') });
+  const tree = h.update({});
+  assert.equal(find(tree, 'SelectedPlanMapPointLayer'), undefined);
+  assert.equal(find(tree, 'SelectedMapPointLayer').props.selected.point.id, 'b');
+  assert.equal(find(tree, 'PointImageMarkers').props.selected, null);
+  assert.equal(find(tree, 'Provider').props.value, null);
+});
+
 test('a plan walking preview invalidates in-flight taps and temporarily hides point interactions', async () => {
   const h = createHarness('plan');
   h.enablePlanNearby(reference('a'));
@@ -417,9 +463,16 @@ test('a plan walking preview invalidates in-flight taps and temporarily hides po
   const marker = find(tree, 'SelectedPlanMapPointLayer').props;
   assert.equal(marker.selected.point.id, 'a');
   assert.equal(marker.hidden, true);
+  const images = find(tree, 'PointImageMarkers').props;
+  assert.equal(images.paused, true);
+  assert.equal(images.selected, marker.selected);
   assert.equal(h.mapHandler, undefined);
   assert.equal(h.imageHandler, undefined);
-  const restored = find(h.update({ planRouteLayer: undefined }), 'SelectedPlanMapPointLayer').props;
+  h.pointHandler(work.points[1], work);
+  const plan = h.update({ planRouteLayer: undefined });
+  const restored = find(plan, 'SelectedPlanMapPointLayer').props;
+  assert.equal(find(plan, 'PointImageMarkers').props.paused, false);
+  assert.equal(find(plan, 'PointImageMarkers').props.selected, restored.selected);
   assert.equal(restored.selected.point, marker.selected.point);
   assert.equal(restored.hidden, false);
   projection.resolve([100, 100]);
