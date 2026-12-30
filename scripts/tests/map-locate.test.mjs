@@ -18,12 +18,14 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
   const effects = [];
   const appListeners = new Set();
   const locationListeners = new Set();
+  const removedLocationListeners = [];
   const cameraMoves = [];
   const cameraEvents = [];
   const onCameraAnimationStart = trackCamera ? (duration) => cameraEvents.push(['start', duration]) : undefined;
   const alerts = [];
   const displacements = [];
   const systemReads = [];
+  const systemWatches = [];
   const puckStates = [];
   const config = { permission: granted, requestedPermission: granted, cachedLocation: null };
   let cursor = 0;
@@ -32,6 +34,7 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
   let requests = 0;
   let timerId = 0;
   const timeouts = new Map();
+  const intervals = new Map();
   const sameDeps = (a, b) => a?.length === b.length && a.every((value, i) => Object.is(value, b[i]));
   const react = {
     useRef(current) {
@@ -80,7 +83,10 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
   };
   const locationManager = {
     addListener: (listener) => locationListeners.add(listener),
-    removeListener: (listener) => locationListeners.delete(listener),
+    removeListener: (listener) => {
+      removedLocationListeners.push(listener);
+      locationListeners.delete(listener);
+    },
     start: () => {},
     setMinDisplacement: (value) => displacements.push(value),
     getLastKnownLocation: async () => config.getCachedLocation ? config.getCachedLocation() : config.cachedLocation,
@@ -94,9 +100,17 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
     '@rnmapbox/maps': { locationManager },
     '@/store/use-map-data': { useMapData: { getState: () => ({ status: 'ready' }) } },
     'expo-location': {
+      Accuracy: { Balanced: 3, High: 4, Highest: 5 },
       getLastKnownPositionAsync: async (options) => {
         systemReads.push({ ...options });
         return config.getSystemLocation?.() ?? null;
+      },
+      watchPositionAsync: async (_options, emit) => {
+        // Native events can arrive before the promise returns its subscription.
+        const watch = { emit, removals: 0 };
+        systemWatches.push(watch);
+        await config.watchReady;
+        return { remove: () => { watch.removals++; } };
       },
       getForegroundPermissionsAsync: async () => config.getPermission ? config.getPermission() : config.permission,
       requestForegroundPermissionsAsync: async () => {
@@ -119,14 +133,17 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
       assert.ok(name in modules, `unexpected module: ${name}`);
       return modules[name];
     },
-    Date,
-    setTimeout: (fn) => {
-      timeouts.set(++timerId, fn);
+    Date: { now: () => config.now ?? Date.now() },
+    setTimeout: (fire, delay) => {
+      timeouts.set(++timerId, { fire, delay });
       return timerId;
     },
     clearTimeout: (id) => timeouts.delete(id),
-    setInterval: () => ++timerId,
-    clearInterval: () => {},
+    setInterval: (fire, delay) => {
+      intervals.set(++timerId, { fire, delay });
+      return timerId;
+    },
+    clearInterval: (id) => intervals.delete(id),
   });
   vm.runInContext(compiled, context);
   const cameraRef = { current: { setCamera: (move) => { cameraMoves.push(move); cameraEvents.push(['move', move.animationDuration]); } } };
@@ -150,9 +167,12 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
     alerts,
     displacements,
     systemReads,
+    systemWatches,
     timeouts,
+    intervals,
     appListeners,
     locationListeners,
+    removedLocationListeners,
     puckStates,
     appState,
     flush,
@@ -280,6 +300,105 @@ test('canceling a pending fresh location releases the spinner and does not affec
   h.unmount();
 });
 
+for (const source of ['Mapbox live', 'Android cache', 'Android live']) {
+  test(`a blocked Mapbox cache cannot delay a fresh ${source} fix`, async () => {
+    const h = createHarness();
+    await h.flush();
+    const mapbox = deferred();
+    const system = deferred();
+    let mapboxReads = 0;
+    h.config.getCachedLocation = () => {
+      mapboxReads++;
+      return mapbox.promise;
+    };
+    h.config.getSystemLocation = () => system.promise;
+    const locate = h.result.handleLocate();
+    await h.flush();
+    assert.equal(h.result.isLocating, true);
+    assert.equal(mapboxReads, 1);
+    assert.equal(h.systemReads.length, 1);
+    assert.equal(h.systemWatches.length, 1);
+    const [watch] = h.systemWatches;
+    const fresh = fix(36, 140);
+    if (source === 'Mapbox live') h.emitLocation(fresh);
+    if (source === 'Android cache') system.resolve(fresh);
+    if (source === 'Android live') watch.emit(fresh);
+    await h.flush();
+    assert.equal(h.cameraMoves[0]?.centerCoordinate[0], 140);
+    assert.equal(await locate, true);
+    assert.equal(h.result.hasFreshLocation(), source === 'Mapbox live', 'only Mapbox supplies the native follow position');
+    assert.equal(h.result.isLocating, false);
+    assert.equal(h.timeouts.size, 0);
+    assert.equal(watch.removals, 1);
+    mapbox.resolve(fix(35, 139, Date.now() - 60_000));
+    system.resolve(fix(37, 141));
+    watch.emit(fix(38, 142));
+    await h.flush();
+    assert.equal(h.cameraMoves.length, 1, 'late results must not override the winning fix');
+    assert.equal(h.alerts.length, 0);
+    h.unmount();
+  });
+}
+
+test('a locate times out after 10 seconds even if both cache reads stall, then accepts a retry', async () => {
+  const h = createHarness();
+  await h.flush();
+  const mapbox = deferred();
+  const system = deferred();
+  h.config.getCachedLocation = () => mapbox.promise;
+  h.config.getSystemLocation = () => system.promise;
+  const first = h.result.handleLocate();
+  await h.flush();
+  assert.deepEqual(Array.from(h.timeouts.values(), ({ delay }) => delay), [10_000]);
+  h.timeouts.forEach(({ fire }) => fire());
+  await h.flush();
+  assert.equal(await first, false);
+  assert.equal(h.result.isLocating, false);
+  assert.equal(h.timeouts.size, 0);
+  assert.equal(h.systemWatches[0].removals, 1);
+  assert.equal(h.alerts.length, 1);
+
+  delete h.config.getCachedLocation;
+  delete h.config.getSystemLocation;
+  const retry = h.result.handleLocate();
+  await h.flush();
+  mapbox.resolve(fix());
+  system.resolve(fix());
+  h.systemWatches[0].emit(fix());
+  await h.flush();
+  assert.equal(h.cameraMoves.length, 0, 'the old request cannot resolve the retry');
+  h.emitLocation(fix(36, 140));
+  assert.equal(await retry, true);
+  assert.equal(h.cameraMoves[0].centerCoordinate[0], 140);
+  assert.equal(h.systemWatches[1].removals, 1);
+  h.unmount();
+});
+
+test('a canceled locate removes a late Android subscription and ignores its early and late events', async () => {
+  const h = createHarness();
+  await h.flush();
+  const ready = deferred();
+  h.config.watchReady = ready.promise;
+  const locate = h.result.handleLocate();
+  await h.flush();
+  assert.equal(h.systemWatches.length, 1);
+  const [watch] = h.systemWatches;
+  h.result.cancelPendingCameraMovement();
+  watch.emit(fix());
+  await h.flush();
+  assert.equal(await locate, false);
+  assert.equal(h.timeouts.size, 0);
+  assert.equal(watch.removals, 0);
+  ready.resolve();
+  await h.flush();
+  assert.equal(watch.removals, 1);
+  watch.emit(fix());
+  await h.flush();
+  assert.equal(h.cameraMoves.length, 0);
+  assert.equal(h.alerts.length, 0);
+  h.unmount();
+});
+
 test('canceling a stale-location refinement preserves live updates for a later locate', async () => {
   const h = createHarness();
   await h.flush();
@@ -287,13 +406,72 @@ test('canceling a stale-location refinement preserves live updates for a later l
   await h.result.handleLocate();
   assert.equal(h.cameraMoves.length, 1);
   h.result.cancelPendingCameraMovement();
+  await h.flush();
+  assert.equal(h.systemWatches[0].removals, 1);
+  h.systemWatches[0].emit(fix(37, 141));
   h.emitLocation(fix(36, 140));
+  await h.flush();
   assert.equal(h.cameraMoves.length, 1, 'the live update must not resume the old flight');
   await h.result.handleLocate();
   assert.equal(h.cameraMoves.length, 2);
   assert.equal(h.cameraMoves[1].centerCoordinate[0], 140);
   h.unmount();
 });
+
+test('Android can refine a stale Mapbox center before its own subscription handle arrives', async () => {
+  const h = createHarness();
+  await h.flush();
+  const ready = deferred();
+  h.config.watchReady = ready.promise;
+  h.emitLocation(fix(35, 139, Date.now() - 60_000));
+  assert.equal(await h.result.handleLocate({ resetOrientation: true }), true);
+  await h.flush();
+  assert.equal(h.result.isLocating, false);
+  assert.equal(h.cameraMoves[0].centerCoordinate[0], 139);
+  const [watch] = h.systemWatches;
+  watch.emit(fix(36, 140, Date.now() - 30_000));
+  watch.emit(fix(37, 141));
+  await h.flush();
+  assert.equal(h.cameraMoves.length, 2);
+  assert.equal(h.cameraMoves[1].centerCoordinate[0], 141);
+  assert.equal(h.cameraMoves[1].pitch, 0);
+  assert.equal(h.cameraMoves[1].heading, 0);
+  ready.resolve();
+  h.emitLocation(fix(38, 142));
+  await h.flush();
+  assert.equal(watch.removals, 1);
+  assert.equal(h.timeouts.size, 0);
+  assert.equal(h.cameraMoves.length, 2);
+  h.unmount();
+});
+
+for (const stale of [false, true]) {
+  test(`backgrounding cancels ${stale ? 'stale-position refinement' : 'the first location wait'} and late updates`, async () => {
+    const h = createHarness();
+    await h.flush();
+    const system = deferred();
+    h.config.getSystemLocation = () => system.promise;
+    if (stale) h.emitLocation(fix(35, 139, Date.now() - 60_000));
+    const locate = h.result.handleLocate();
+    await h.flush();
+    assert.equal(h.cameraMoves.length, stale ? 1 : 0);
+    h.appState('background');
+    await h.flush();
+    assert.equal(await locate, stale, 'only the provisional flight could have succeeded');
+    assert.equal(h.result.isLocating, false);
+    assert.equal(h.systemWatches[0].removals, 1);
+    assert.equal(h.timeouts.size, 0);
+    system.resolve(fix(36, 140));
+    h.systemWatches[0].emit(fix(37, 141));
+    await h.flush();
+    h.appState('active');
+    h.emitLocation(fix(38, 142));
+    await h.flush();
+    assert.equal(h.cameraMoves.length, stale ? 1 : 0);
+    assert.equal(h.alerts.length, 0);
+    h.unmount();
+  });
+}
 
 test('leaving the screen invalidates an in-flight location request', async () => {
   const h = createHarness();
@@ -340,6 +518,8 @@ test('repeated locate taps with granted permission never reopen the permission A
   }
   assert.equal(h.requests, 0);
   assert.equal(h.cameraMoves.length, 3);
+  assert.equal(h.systemReads.length, 0);
+  assert.equal(h.systemWatches.length, 0);
   assert.ok(h.puckStates.every(([active, value]) => active && value === revision));
   h.unmount();
 });
@@ -353,15 +533,22 @@ for (const locationSource of ['memory', 'cache']) {
     else h.config.cachedLocation = location;
     const revision = h.result.locationPuckRevision;
     const recoveries = h.displacements.length;
-    await h.result.handleLocate();
+    assert.equal(await h.result.handleLocate(), true);
     await h.flush();
     assert.equal(h.cameraMoves.length, 1);
     assert.equal(h.cameraMoves[0].centerCoordinate[0], 139);
     assert.equal(h.result.locationPuckRevision, revision);
     assert.equal(h.displacements.length, recoveries + 1);
+    h.emitLocation({ ...location, coords: { ...location.coords, heading: 45 } });
+    h.emitLocation(fix(35.5, 139.5, Date.now() - 30_000));
+    await h.flush();
+    assert.equal(h.cameraMoves.length, 1, 'a heading replay or another stale fix cannot consume refinement');
     h.emitLocation(fix(36, 140));
+    await h.flush();
     assert.equal(h.cameraMoves.length, 2);
     assert.equal(h.cameraMoves[1].centerCoordinate[0], 140);
+    assert.equal(h.systemWatches[0].removals, 1);
+    assert.equal(h.timeouts.size, 0);
     assert.equal(h.requests, 0);
     h.unmount();
   });
@@ -380,6 +567,47 @@ test('a missing permission is still requested and a grant allows locating', asyn
   assert.equal(h.alerts.length, 0);
   h.unmount();
 });
+
+test('a plan locate waits for the permission Activity to resume before moving the camera', async () => {
+  const h = createHarness({ requestOnFocus: false });
+  h.config.permission = denied;
+  h.config.requestPermission = async () => granted;
+  h.config.cachedLocation = fix();
+  await h.flush();
+  const pending = h.result.handleLocate();
+  await h.flush();
+  assert.equal(h.cameraMoves.length, 0);
+  h.appState('active');
+  await h.flush();
+  assert.equal(await pending, true);
+  assert.equal(h.cameraMoves.length, 1);
+  assert.equal(h.appListeners.size, 1);
+  assert.equal(h.timeouts.size, 0);
+  h.unmount();
+});
+
+for (const stage of ['permission', 'services']) {
+  test(`a stalled ${stage} check releases the locate button for a retry`, async () => {
+    const h = createHarness();
+    await h.flush();
+    const stalled = deferred();
+    const key = stage === 'permission' ? 'getPermission' : 'getServicesEnabled';
+    h.config[key] = () => stalled.promise;
+    const pending = h.result.handleLocate();
+    await h.flush();
+    h.timeouts.forEach(({ fire }) => fire());
+    await h.flush();
+    assert.equal(await pending, false);
+    assert.equal(h.timeouts.size, 0);
+    delete h.config[key];
+    h.emitLocation(fix());
+    assert.equal(await h.result.handleLocate(), true);
+    stalled.resolve(stage === 'permission' ? granted : true);
+    await h.flush();
+    assert.equal(h.cameraMoves.length, 1);
+    h.unmount();
+  });
+}
 
 test('a denied permission keeps its existing error and does not move the camera', async () => {
   const h = createHarness();
@@ -413,6 +641,36 @@ test('a genuine background/resume still hides the puck and performs its original
   h.unmount();
 });
 
+test('heading replays cannot postpone a 60-second watchdog rebind of only this map listener', async () => {
+  const h = createHarness();
+  const initial = fix();
+  h.config.now = initial.timestamp;
+  await h.flush();
+  h.emitLocation(initial);
+  const [listener] = h.locationListeners;
+  const otherListener = () => {};
+  h.locationListeners.add(otherListener);
+  const [watchdog] = h.intervals.values();
+  assert.equal(watchdog.delay, 15_000);
+  for (let tick = 1; tick <= 5; tick++) {
+    h.config.now += watchdog.delay;
+    h.emitLocation({ ...initial, coords: { ...initial.coords, heading: tick * 10 } });
+    if (tick === 3) await h.result.handleLocate();
+    watchdog.fire();
+    assert.equal(h.removedLocationListeners.length, tick < 4 ? 0 : 1);
+  }
+  assert.equal(h.removedLocationListeners[0], listener);
+  assert.ok(h.locationListeners.has(listener));
+  assert.ok(h.locationListeners.has(otherListener));
+  h.emitLocation(fix(36, 140, h.config.now));
+  h.config.now += 45_000;
+  watchdog.fire();
+  assert.equal(h.removedLocationListeners.length, 1, 'a genuinely new fix resets the watchdog');
+  h.unmount();
+  assert.equal(h.intervals.size, 0);
+  assert.deepEqual([...h.locationListeners], [otherListener]);
+});
+
 test('the plan map defers the permission prompt until a walk while other maps keep their opening behavior', async () => {
   const main = createHarness();
   main.config.permission = denied;
@@ -443,6 +701,9 @@ test('walks share the map provider but never use a stale fix or a delayed recent
   await h.result.handleLocate();
   const walk = h.result.getWalkingOrigin(new AbortController().signal);
   await h.flush();
+  assert.equal(h.systemWatches.length, 1, 'the walk does not create a second locate watch');
+  assert.equal(h.systemWatches[0].removals, 1);
+  h.systemWatches[0].emit(fix(37, 141));
   assert.equal(h.timeouts.size, 1);
   h.emitLocation(fix(36, 140));
   assert.deepEqual(Array.from((await walk).origin), [36, 140]);
@@ -460,6 +721,7 @@ test('a walk skips coarse, missing and invalid accuracy until a 50 m fix arrives
   await h.flush();
   h.emitLocation(fix(35, 139, Date.now(), 800));
   assert.equal(await locate, true, 'ordinary locate can still use a coarse fix');
+  const previousReads = h.systemReads.length;
   const walk = h.result.getWalkingOrigin(new AbortController().signal);
   await h.flush();
   h.emitLocation({ timestamp: Date.now(), coords: { latitude: 35, longitude: 139 } });
@@ -473,9 +735,9 @@ test('a walk skips coarse, missing and invalid accuracy until a 50 m fix arrives
   assert.deepEqual(Array.from((await walk).origin), [36, 140]);
   assert.equal(h.timeouts.size, 0);
   assert.equal(h.cameraMoves.length, 1);
-  assert.equal(h.systemReads.length, 1);
+  assert.equal(h.systemReads.length, previousReads + 1);
   assert.deepEqual(Array.from((await h.result.getWalkingOrigin(new AbortController().signal)).origin), [36, 140]);
-  assert.equal(h.systemReads.length, 1, 'a fresh precise snapshot needs no system lookup');
+  assert.equal(h.systemReads.length, previousReads + 1, 'a fresh precise snapshot needs no system lookup');
   h.unmount();
 });
 
@@ -487,7 +749,7 @@ test('a walk with only a weak live fix reports weakAccuracy after the normal tim
   h.emitLocation(fix(35, 139, Date.now(), 51));
   await h.flush();
   assert.equal(h.timeouts.size, 1);
-  h.timeouts.forEach((fire) => fire());
+  h.timeouts.forEach(({ fire }) => fire());
   assert.equal((await walk).error, 'weakAccuracy');
   assert.equal(h.systemReads.length, 0);
   assert.equal(h.timeouts.size, 0);
@@ -648,7 +910,7 @@ for (const reason of ['abort', 'background', 'unmount', 'timeout']) {
     if (reason === 'abort') controller.abort();
     if (reason === 'unmount') h.unmount();
     if (reason === 'background') h.appState('background');
-    if (reason === 'timeout') h.timeouts.forEach((fire) => fire());
+    if (reason === 'timeout') h.timeouts.forEach(({ fire }) => fire());
     assert.equal((await walk).error, reason === 'timeout' ? 'unavailable' : 'cancelled');
     assert.equal(h.timeouts.size, 0);
     assert.equal(h.appListeners.size, reason === 'unmount' ? 0 : 1);

@@ -1,10 +1,14 @@
 import { Toast } from '@boiboif/react-native-toast';
 import { locationManager, type Camera, type CameraStop, type Location as MapboxLocation } from '@rnmapbox/maps';
 import {
+  Accuracy,
   getForegroundPermissionsAsync,
   getLastKnownPositionAsync,
   hasServicesEnabledAsync,
+  type LocationObject,
+  type LocationSubscription,
   requestForegroundPermissionsAsync,
+  watchPositionAsync,
 } from 'expo-location';
 import { useMapData } from '@/store/use-map-data';
 import { useFocusEffect } from 'expo-router';
@@ -67,21 +71,48 @@ function isFreshLocation(location: MapboxLocation, now = Date.now()) {
   return age >= -LOCATION_TIMESTAMP_FUTURE_TOLERANCE_MS && age <= FRESH_LOCATION_MAX_AGE_MS;
 }
 
+function toMapLocation({ timestamp, coords: { latitude, longitude, accuracy } }: LocationObject): MapboxLocation {
+  return { timestamp, coords: { latitude, longitude, accuracy: accuracy ?? undefined } };
+}
+
 // Android RNMapbox can replay an old JS fix and suppress updates while stationary.
-// The system cache is an independent source for this walk only.
-async function readSystemWalkingLocation(offer: (location: MapboxLocation) => void) {
+async function readSystemLocation(offer: (location: MapboxLocation) => void, requiredAccuracy?: number) {
   try {
     const fix = await getLastKnownPositionAsync({
       maxAge: FRESH_LOCATION_MAX_AGE_MS,
-      requiredAccuracy: WALKING_MAX_ACCURACY_METERS,
+      requiredAccuracy,
     });
     if (!fix) return;
-    const { latitude, longitude, accuracy } = fix.coords;
-    const location = { timestamp: fix.timestamp, coords: { latitude, longitude, accuracy: accuracy ?? undefined } };
+    const location = toMapLocation(fix);
     if (isValidLocation(location) && isFreshLocation(location)) offer(location);
   } catch {
     // Live fixes remain available even when the system cache cannot be read.
   }
+}
+
+// A foreground watch can be removed on cancellation, unlike a one-shot native
+// current-position request. A callback can arrive before its handle resolves.
+function startSystemLocate(onFix: (location: MapboxLocation) => void) {
+  let receive: typeof onFix | undefined = onFix;
+  let subscription: LocationSubscription | undefined;
+  const offer = (location: MapboxLocation) => {
+    if (receive && isValidLocation(location) && isFreshLocation(location)) receive(location);
+  };
+  void readSystemLocation(offer);
+  void watchPositionAsync(
+    { accuracy: Accuracy.High, distanceInterval: 0, timeInterval: 1000, mayShowUserSettingsDialog: false },
+    (fix) => offer(toMapLocation(fix)),
+  ).then(
+    (handle) => {
+      if (receive) subscription = handle;
+      else handle.remove();
+    },
+    () => { /* The cache and Mapbox can still supply a fix. */ },
+  );
+  return () => {
+    receive = undefined;
+    subscription?.remove();
+  };
 }
 
 export function useMapLocate(
@@ -92,8 +123,9 @@ export function useMapLocate(
 ) {
   const { t } = useTranslation();
   const latestSnapshotRef = useRef<LocationSnapshot | null>(null);
+  // Expo can center the camera, but it cannot update Mapbox's native puck.
+  const latestSystemFixRef = useRef<MapboxLocation | null>(null);
   const pendingLocationResolversRef = useRef(new Set<(location: MapboxLocation) => void>());
-  const pendingRefinementRef = useRef<{ until: number; resetOrientation: boolean } | null>(null);
   const locateRevisionRef = useRef(0);
   const cancelLocationWaitRef = useRef<(() => void) | null>(null);
   const cancelWalkingOriginRef = useRef<(() => void) | null>(null);
@@ -102,7 +134,7 @@ export function useMapLocate(
   const isFocusedRef = useRef(false);
   const isMountedRef = useRef(true);
   const hasLocationPermissionRef = useRef(false);
-  const locatingRef = useRef(false);
+  const locatingRef = useRef<'pending' | 'permission' | null>(null);
   const focusStartedAtRef = useRef(0);
   const lastProviderRecoveryAtRef = useRef(0);
   const [isLocating, setIsLocating] = useState(false);
@@ -118,11 +150,11 @@ export function useMapLocate(
   }, []);
 
   const cancelPendingCameraMovement = useCallback(() => {
+    if (!locatingRef.current && !cancelLocationWaitRef.current) return;
     locateRevisionRef.current++;
-    pendingRefinementRef.current = null;
     cancelLocationWaitRef.current?.();
     cancelLocationWaitRef.current = null;
-    locatingRef.current = false;
+    locatingRef.current = null;
     if (isMountedRef.current) setIsLocating(false);
   }, []);
 
@@ -151,34 +183,33 @@ export function useMapLocate(
     [cameraRef, onCameraAnimationStart],
   );
 
-  const handleLocationUpdate = useCallback(
-    (location: MapboxLocation) => {
-      if (!isValidLocation(location)) return;
+  const handleLocationUpdate = useCallback((location: MapboxLocation) => {
+    if (!isValidLocation(location)) return;
+    const now = Date.now();
+    const current = latestSnapshotRef.current?.location;
+    const previousTime = current ? getLocationTimestamp(current) : null;
+    const timestamp = getLocationTimestamp(location);
+    if (timestamp !== null && timestamp > now + LOCATION_TIMESTAMP_FUTURE_TOLERANCE_MS) return;
+    if (previousTime !== null && (timestamp === null || timestamp < previousTime)) return;
+    // RNMapbox also emits the last position on heading changes. Replaying it
+    // must neither keep the watchdog alive nor consume a pending correction.
+    if (
+      current &&
+      timestamp === previousTime &&
+      current.coords.latitude === location.coords.latitude &&
+      current.coords.longitude === location.coords.longitude &&
+      current.coords.accuracy === location.coords.accuracy
+    ) return;
 
-      const currentLocation = latestSnapshotRef.current?.location;
-      const currentTimestamp = currentLocation ? getLocationTimestamp(currentLocation) : null;
-      const nextTimestamp = getLocationTimestamp(location);
-      if (currentTimestamp !== null && nextTimestamp !== null && nextTimestamp < currentTimestamp) return;
-
-      const now = Date.now();
-      latestSnapshotRef.current = { location, receivedAt: now };
-
-      const refinement = pendingRefinementRef.current;
-      if (refinement) {
-        pendingRefinementRef.current = null;
-        // A live fix can replace the flight before its heading and pitch have settled.
-        if (refinement.until >= now) moveToLocation(location, refinement.resetOrientation);
-      }
-
-      if (isFreshLocation(location, now)) {
-        pendingLocationResolversRef.current.forEach((resolve) => resolve(location));
-      }
-    },
-    [moveToLocation],
-  );
+    latestSnapshotRef.current = { location, receivedAt: now };
+    if (isFreshLocation(location, now)) {
+      pendingLocationResolversRef.current.forEach((resolve) => resolve(location));
+    }
+  }, []);
 
   const startLocationUpdates = useCallback(() => {
     if (!isSubscribedRef.current) {
+      lastProviderRecoveryAtRef.current = Date.now();
       locationManager.addListener(handleLocationUpdate);
       isSubscribedRef.current = true;
     }
@@ -196,24 +227,23 @@ export function useMapLocate(
   }, [handleLocationUpdate]);
 
   const recoverLocationProvider = useCallback(
-    ({ force = false, remountPuck = false }: { force?: boolean; remountPuck?: boolean } = {}) => {
+    ({ rebind = false, remountPuck = false }: { rebind?: boolean; remountPuck?: boolean } = {}) => {
       if (!isFocusedRef.current || !hasLocationPermissionRef.current || AppState.currentState !== 'active') return;
 
       const now = Date.now();
-      if (!force && now - lastProviderRecoveryAtRef.current < PROVIDER_RECOVERY_COOLDOWN_MS) return;
+      if (rebind && now - lastProviderRecoveryAtRef.current < PROVIDER_RECOVERY_COOLDOWN_MS) return;
 
-      lastProviderRecoveryAtRef.current = now;
+      // Reapplying the same displacement does not restart RNMapbox. Rebind
+      // only our listener on a watchdog expiry, leaving other consumers alone.
+      if (rebind) stopLocationUpdates();
       startLocationUpdates();
-
-      // RNMapbox applies a displacement update by registering the native
-      // DeviceLocationProvider observer again. Zero keeps every movement.
       locationManager.setMinDisplacement(0);
 
       if (remountPuck && isMountedRef.current) {
         setLocationPuckRevision((revision) => revision + 1);
       }
     },
-    [startLocationUpdates],
+    [startLocationUpdates, stopLocationUpdates],
   );
 
   const cacheLastKnownLocation = useCallback(async () => {
@@ -272,8 +302,7 @@ export function useMapLocate(
           setIsLocationPuckActive(status === 'granted' && AppState.currentState === 'active');
           if (status !== 'granted') return;
 
-          startLocationUpdates();
-          recoverLocationProvider({ force: true });
+          recoverLocationProvider();
           await cacheLastKnownLocation();
         } catch {
           if (!cancelled && isMountedRef.current) setIsLocationPuckActive(false);
@@ -288,13 +317,14 @@ export function useMapLocate(
         previousAppState = nextAppState;
 
         if (nextAppState !== 'active') {
+          if (locatingRef.current !== 'permission') cancelPendingCameraMovement();
           if (isMountedRef.current) setIsLocationPuckActive(false);
           return;
         }
 
         if (becameActive && hasLocationPermissionRef.current) {
           if (isMountedRef.current) setIsLocationPuckActive(true);
-          recoverLocationProvider({ force: true, remountPuck: true });
+          recoverLocationProvider({ remountPuck: true });
           void cacheLastKnownLocation();
         }
       });
@@ -304,7 +334,7 @@ export function useMapLocate(
 
         const lastReceivedAt = latestSnapshotRef.current?.receivedAt ?? focusStartedAtRef.current;
         if (Date.now() - lastReceivedAt >= PROVIDER_STALE_AFTER_MS) {
-          recoverLocationProvider();
+          recoverLocationProvider({ rebind: true });
         }
       }, PROVIDER_WATCHDOG_INTERVAL_MS);
 
@@ -329,7 +359,6 @@ export function useMapLocate(
       requestOnFocus,
       suspended,
       requestPermission,
-      startLocationUpdates,
       stopLocationUpdates,
     ]),
   );
@@ -424,9 +453,9 @@ export function useMapLocate(
         return false;
       });
       if (pending.needsFix) {
-        recoverLocationProvider({ force: true });
+        recoverLocationProvider();
         void cacheLastKnownLocation();
-        if (Platform.OS === 'android') void readSystemWalkingLocation(pending.offer);
+        if (Platform.OS === 'android') void readSystemLocation(pending.offer, WALKING_MAX_ACCURACY_METERS);
       }
       const location = await Promise.race([pending.promise, stopped]);
       if (!location || didCancel || AppState.currentState !== 'active') return cancelled;
@@ -442,19 +471,37 @@ export function useMapLocate(
   }
 
   const handleLocate = useCallback(async ({ resetOrientation = false }: { resetOrientation?: boolean } = {}) => {
-    if (locatingRef.current) return false;
-    locatingRef.current = true;
+    if (locatingRef.current || !isFocusedRef.current || AppState.currentState !== 'active') return false;
+    locatingRef.current = 'pending';
     const revision = ++locateRevisionRef.current;
-    pendingRefinementRef.current = null;
+    cancelLocationWaitRef.current?.();
     const isCurrent = () => locateRevisionRef.current === revision;
 
     try {
-      let { status } = await getForegroundPermissionsAsync();
+      let { status } = await withTimeout(getForegroundPermissionsAsync(), CURRENT_LOCATION_TIMEOUT_MS);
       if (!isCurrent()) return false;
       if (status !== 'granted') {
         // Android permission requests can pause/resume the Activity even when already granted.
+        locatingRef.current = 'permission';
         ({ status } = await requestPermission());
         if (!isCurrent()) return false;
+        // The permission Activity can finish before the host resumes.
+        if (AppState.currentState !== 'active') {
+          let resume!: () => void;
+          const active = new Promise<void>((resolve) => { resume = resolve; });
+          const listener = AppState.addEventListener('change', (state) => {
+            if (state === 'active') resume();
+          });
+          cancelLocationWaitRef.current = resume;
+          try {
+            await withTimeout(active, CURRENT_LOCATION_TIMEOUT_MS);
+          } finally {
+            listener.remove();
+            if (cancelLocationWaitRef.current === resume) cancelLocationWaitRef.current = null;
+          }
+          if (!isCurrent()) return false;
+        }
+        locatingRef.current = 'pending';
       }
       hasLocationPermissionRef.current = status === 'granted';
       if (status !== 'granted') {
@@ -467,8 +514,8 @@ export function useMapLocate(
         return false;
       }
 
-      const servicesEnabled = await hasServicesEnabledAsync();
-      if (!isCurrent()) return false;
+      const servicesEnabled = await withTimeout(hasServicesEnabledAsync(), CURRENT_LOCATION_TIMEOUT_MS);
+      if (!isCurrent() || AppState.currentState !== 'active') return false;
       if (!servicesEnabled) {
         Alert.alert(
           t('locationServicesAreOff', { defaultValue: '定位服务未开启' }),
@@ -481,51 +528,72 @@ export function useMapLocate(
       if (isMountedRef.current) setIsLocationPuckActive(true);
       startLocationUpdates();
 
-      const latestLocation = latestSnapshotRef.current?.location ?? null;
-      if (isValidLocation(latestLocation)) {
-        const moved = moveToLocation(latestLocation, resetOrientation);
+      const mapbox = latestSnapshotRef.current?.location;
+      const system = latestSystemFixRef.current;
+      const latest = system && (!mapbox || (system.timestamp ?? 0) > (mapbox.timestamp ?? 0)) ? system : mapbox;
+      if (latest && isFreshLocation(latest)) return moveToLocation(latest, resetOrientation);
 
-        if (!isFreshLocation(latestLocation)) {
-          // Move immediately to the last position, then silently repair the
-          // provider and refine the camera on the next update.
-          pendingRefinementRef.current = { until: Date.now() + CURRENT_LOCATION_TIMEOUT_MS, resetOrientation };
-          recoverLocationProvider({ force: true });
+      if (!latest) setIsLocating(true);
+      recoverLocationProvider();
+
+      // Start the deadline before asking for any cache. On Android a null
+      // native Mapbox cache can leave getLastKnownLocation pending forever.
+      return await new Promise<boolean>((resolve) => {
+        const waiters = pendingLocationResolversRef.current;
+        let stopSystemLocate: (() => void) | undefined;
+        let stopped = false;
+        let provisional = false;
+        const timeout = setTimeout(() => {
+          if (!provisional && isCurrent() && isFocusedRef.current) {
+            Toast.show(t('unableToGetYourLocationPleaseTryAgainLater', { defaultValue: '暂时无法获取当前位置，请稍后重试' }));
+          }
+          stop();
+        }, CURRENT_LOCATION_TIMEOUT_MS);
+
+        function stop(moved = false) {
+          if (stopped) return;
+          stopped = true;
+          clearTimeout(timeout);
+          waiters.delete(center);
+          stopSystemLocate?.();
+          if (cancelLocationWaitRef.current === stop) cancelLocationWaitRef.current = null;
+          if (!provisional) resolve(moved);
         }
-        return moved;
-      }
 
-      const cachedLocation = await locationManager.getLastKnownLocation();
-      if (!isCurrent()) return false;
-      if (isValidLocation(cachedLocation)) {
-        handleLocationUpdate(cachedLocation);
-        const moved = moveToLocation(cachedLocation, resetOrientation);
-
-        if (!isFreshLocation(cachedLocation)) {
-          pendingRefinementRef.current = { until: Date.now() + CURRENT_LOCATION_TIMEOUT_MS, resetOrientation };
-          recoverLocationProvider({ force: true });
+        function center(location: MapboxLocation) {
+          if (stopped || !isCurrent()) return;
+          stop(moveToLocation(location, resetOrientation));
         }
-        return moved;
-      }
 
-      if (isMountedRef.current) setIsLocating(true);
-      recoverLocationProvider({ force: true });
-
-      const pendingLocation = waitForFreshLocation();
-      cancelLocationWaitRef.current = pendingLocation.cancel;
-      try {
-        const location = await pendingLocation.promise;
-        return !!location && isCurrent() && moveToLocation(location, resetOrientation);
-      } catch {
-        if (isCurrent() && isFocusedRef.current) {
-          Toast.show(
-            t('unableToGetYourLocationPleaseTryAgainLater', { defaultValue: '暂时无法获取当前位置，请稍后重试' }),
-          );
+        // Keep the original deadline after a provisional flight. Only a fresh
+        // position can complete the correction, even when heading events replay.
+        function centerProvisionally(location: MapboxLocation) {
+          provisional = moveToLocation(location, resetOrientation);
+          if (provisional) resolve(true);
+          else stop();
         }
-        return false;
-      } finally {
-        pendingLocation.cancel();
-        if (cancelLocationWaitRef.current === pendingLocation.cancel) cancelLocationWaitRef.current = null;
-      }
+
+        cancelLocationWaitRef.current = stop;
+        waiters.add(center);
+        if (latest) {
+          centerProvisionally(latest);
+        } else {
+          void locationManager.getLastKnownLocation().then((location) => {
+            if (stopped || !isCurrent() || !isValidLocation(location)) return;
+            handleLocationUpdate(location);
+            const cached = latestSnapshotRef.current?.location;
+            if (!stopped && cached) centerProvisionally(cached);
+          }, () => { /* A cache miss does not cancel live updates. */ });
+        }
+
+        if (!stopped && Platform.OS === 'android') {
+          stopSystemLocate = startSystemLocate((location) => {
+            latestSystemFixRef.current = location;
+            center(location);
+          });
+          if (stopped) stopSystemLocate();
+        }
+      });
     } catch {
       if (isCurrent()) {
         Alert.alert(
@@ -538,15 +606,19 @@ export function useMapLocate(
       return false;
     } finally {
       if (isCurrent()) {
-        locatingRef.current = false;
+        locatingRef.current = null;
         if (isMountedRef.current) setIsLocating(false);
       }
     }
-  }, [handleLocationUpdate, moveToLocation, recoverLocationProvider, requestPermission, startLocationUpdates, t, waitForFreshLocation]);
+  }, [handleLocationUpdate, moveToLocation, recoverLocationProvider, requestPermission, startLocationUpdates, t]);
 
   return {
     getWalkingOrigin,
     handleLocate,
+    hasFreshLocation() {
+      const location = latestSnapshotRef.current?.location;
+      return !!location && isFreshLocation(location);
+    },
     cancelPendingCameraMovement,
     isLocating,
     isLocationPuckActive,

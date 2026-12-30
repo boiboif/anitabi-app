@@ -44,7 +44,7 @@ function findComponent(node, name) {
 
 // Evaluate HomeScreen with real Zustand actions. Tests can explicitly rerender
 // and run collected effects; child/native rendering is outside this harness.
-function createInteraction({ bangumis = null, onLocate = async () => true, walking = {} } = {}) {
+function createInteraction({ bangumis = null, onLocate = async () => true, hasFreshLocation = () => true, walking = {} } = {}) {
   const browse = loadSource('store/use-map-browse.ts').useMapBrowse;
   const filter = loadSource('store/use-map-bangumi-filter.ts').useMapBangumiFilter;
   const asSelector = (store) => Object.assign((selector) => selector(store.getState()), store);
@@ -124,7 +124,7 @@ function createInteraction({ bangumis = null, onLocate = async () => true, walki
     '@/hooks/use-map-locate': { useMapLocate: (_camera, _animation, requestOnFocus, guiding) => {
       assert.equal(requestOnFocus, true);
       walking.guiding = guiding;
-      return { handleLocate: onLocate, cancelPendingCameraMovement, isLocationPuckActive: true, getWalkingOrigin: walking.origin };
+      return { handleLocate: onLocate, hasFreshLocation, cancelPendingCameraMovement, isLocationPuckActive: true, getWalkingOrigin: walking.origin };
     } },
     '@/services/walking-directions': { WalkingRouteError: class extends Error {}, getWalkingRoute: walking.route },
     '@/services/walking-location': { watchWalkingLocation: walking.watch },
@@ -761,9 +761,10 @@ test('home arrival stops location and opens comparison once for the original poi
   assert.equal(h.walking.active, false);
 });
 
-function createLocateInteraction(idle = async () => {}, locate = async () => true) {
+function createLocateInteraction(idle = async () => {}, locate = async () => true, hasFreshLocation) {
   const calls = [];
   const interaction = createInteraction({
+    hasFreshLocation,
     onLocate: async (options) => {
       calls.push(['recenter', options?.resetOrientation]);
       return locate(options);
@@ -801,6 +802,16 @@ function createLocateInteraction(idle = async () => {}, locate = async () => tru
     },
   };
 }
+
+test('home retries a provisional center and only enters follow with a fresh fix', async () => {
+  let fresh = false;
+  const h = createLocateInteraction(undefined, undefined, () => fresh);
+  await h.pressLocate();
+  await h.pressLocate();
+  assert.deepEqual(h.calls.map(([kind]) => kind), ['recenter', 'recenter']);
+  fresh = true;
+  assert.equal((await h.pressLocate()).locate.mode, 'following');
+});
 
 test('home locate first recenters, then follows, and releases the viewport before resetting', async () => {
   let finishIdle;

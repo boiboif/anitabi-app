@@ -51,7 +51,7 @@ import {
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { YStack } from 'tamagui';
@@ -223,6 +223,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   const [zoom, setZoom] = useState(MAP_DEFAULT_ZOOM);
   const [bounds, setBounds] = useState<Bounds | null>(null);
   const [loadedStyleIndex, setLoadedStyleIndex] = useState<number | null>(null);
+  const [waitingForMapFrame, setWaitingForMapFrame] = useState(false);
   const loadedStyleIndexRef = useRef<number | null>(null);
   const styleRevisionRef = useRef(0);
   const navigation = useNavigation();
@@ -616,6 +617,9 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
       }
 
       return () => {
+        // Android can refocus the screen before the existing MapView is reattached.
+        // RNMapbox drops puck activation while stopped and never replays it on attach.
+        if (Platform.OS === 'android' && !navigation.isFocused()) setWaitingForMapFrame(true);
         cancelVisibilityTimer();
         pendingVisibilityRef.current = null;
         measuredLayoutRequestRef.current = null;
@@ -623,7 +627,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
         lastReportedCameraStateRef.current = null;
         cancelCameraChange();
       };
-    }, [cancelCameraChange, cancelVisibilityTimer, isPlanMode]),
+    }, [cancelCameraChange, cancelVisibilityTimer, isPlanMode, navigation]),
   );
 
   const handleMapReady = useCallback(() => {
@@ -930,6 +934,13 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
           }
         }}
         onCameraChanged={handleCameraChanged}
+        onDidFinishRenderingFrameFully={
+          waitingForMapFrame
+            ? () => {
+                if (navigation.isFocused()) setWaitingForMapFrame(false);
+              }
+            : undefined
+        }
         onMapIdle={() => {
           onMapIdle?.();
           const pending = pendingVisibilityRef.current;
@@ -947,7 +958,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
           zoomLevel={MAP_DEFAULT_ZOOM}
           animationMode="none"
         />
-        {locationViewportRef && loadedStyleIndex !== null && (
+        {locationViewportRef && loadedStyleIndex !== null && !waitingForMapFrame && (
           <Viewport
             ref={locationViewportRef}
             onStatusChanged={({ to, reason }) => {
@@ -978,7 +989,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
             </YStack>
           </MapboxImage>
         </Images>
-        {locationPuckActive && (
+        {locationPuckActive && !waitingForMapFrame && (
           <LocationPuck
             key={`location-puck-${locationPuckRevision}`}
             visible

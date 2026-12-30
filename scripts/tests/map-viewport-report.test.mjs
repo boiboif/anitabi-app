@@ -10,13 +10,15 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 
 // Exercise the real reporting callbacks; native layout and map projection are supplied by the fixture.
-function createHarness() {
+function createHarness(platform = 'android', mode = 'plan') {
   const reports = [];
   const reads = [];
   let pending;
   let report;
   let cleanup;
   let focused = true;
+  const states = [];
+  let cursor = 0;
   let project = ([x, y]) => [139 + x / 1000, 35 - y / 1000];
   const jsx = (type, props) => ({ type, props });
   const react = {
@@ -26,15 +28,20 @@ function createHarness() {
     useLayoutEffect: () => {},
     useMemo: (calculate) => calculate(),
     useRef: (current) => ({ current }),
-    useState: (value) => [value, () => {}],
+    useState(value) {
+      const index = cursor++;
+      if (!(index in states)) states[index] = value;
+      return [states[index], (next) => { states[index] = next; }];
+    },
   };
   const modules = {
     react,
+    'react-native': { Platform: { OS: platform } },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'expo-router': {
       useNavigation: () => ({ isFocused: () => focused }),
       useFocusEffect: (callback) => {
-        cleanup = callback();
+        if (focused) cleanup = callback();
       },
     },
     ahooks: {
@@ -57,18 +64,22 @@ function createHarness() {
     '@/store/use-map-bangumi-filter': { useMapBangumiFilter: (selector) => selector({ selectedBangumiIds: [] }) },
     tamagui: { YStack: 'YStack', useTheme: () => ({ primary: { val: '#000' } }) },
     '@/components/map/map-marker-selection': { MapMarkerSelectionContext: { Provider: 'Provider' } },
-    '@rnmapbox/maps': { MapView: 'MapView', Camera: 'Camera' },
+    '@rnmapbox/maps': { MapView: 'MapView', Camera: 'Camera', LocationPuck: 'LocationPuck', Viewport: 'Viewport' },
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, { module, exports: module.exports, require: (name) => modules[name] ?? {} });
-  const tree = module.exports.default({
-    insets: { top: 0, bottom: 0, left: 0, right: 0 },
-    bangumis: [],
-    styleIndex: 0,
-    mode: 'plan',
-    onCameraChange: (next) => reports.push(next),
-  });
-  const map = tree.props.children;
+  function render() {
+    cursor = 0;
+    return module.exports.default({
+      insets: { top: 0, bottom: 0, left: 0, right: 0 },
+      bangumis: [],
+      styleIndex: 0,
+      mode,
+      locationViewportRef: mode === 'plan' ? undefined : { current: null },
+      onCameraChange: (next) => reports.push(next),
+    }).props.children;
+  }
+  const map = render();
   assert.equal(map.type, 'MapView');
   map.props.ref.current = {
     getCoordinateFromView: (corner) => {
@@ -81,6 +92,8 @@ function createHarness() {
   return {
     reports,
     reads,
+    render,
+    focus: () => { focused = true; },
     setProject: (next) => {
       project = next;
     },
@@ -101,6 +114,33 @@ function createHarness() {
     layout: (width, height) => map.props.onLayout({ nativeEvent: { layout: { width, height } } }),
   };
 }
+
+for (const mode of ['browse', 'plan']) {
+  test(`Android ${mode} waits for the first focused render before restoring puck and follow`, () => {
+    const h = createHarness('android', mode);
+    const layers = () => h.render().props.children.map((child) => child?.type);
+    assert.ok(layers().includes('LocationPuck'));
+    assert.equal(h.render().props.onDidFinishRenderingFrameFully, undefined);
+    h.blur();
+    h.render().props.onDidFinishRenderingFrameFully();
+    h.focus();
+    assert.ok(!layers().includes('LocationPuck'));
+    assert.ok(!layers().includes('Viewport'));
+    h.render().props.onDidFinishRenderingFrameFully();
+    assert.ok(layers().includes('LocationPuck'));
+    assert.equal(layers().includes('Viewport'), mode === 'browse');
+    assert.equal(h.render().props.onDidFinishRenderingFrameFully, undefined);
+  });
+}
+
+test('iOS still restores the puck without a render event', () => {
+  const h = createHarness('ios');
+  h.blur();
+  h.focus();
+  const map = h.render();
+  assert.equal(map.props.onDidFinishRenderingFrameFully, undefined);
+  assert.ok(map.props.children.some((child) => child?.type === 'LocationPuck'));
+});
 
 test('a settled rotated camera reads exactly the four map corners', async () => {
   const app = createHarness();

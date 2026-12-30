@@ -6,6 +6,7 @@ type LocationMode = 'browse' | 'centered' | 'following' | 'detached' | 'recenter
 
 type Options = {
   handleLocate: (options: { resetOrientation: boolean }) => Promise<boolean>;
+  hasFreshLocation: () => boolean;
   cancelPendingCameraMovement: () => void;
   isLocationPuckActive: boolean;
   setShow3DBuildings: (enabled: boolean) => void;
@@ -13,6 +14,7 @@ type Options = {
 
 export function useHomeMapLocate({
   handleLocate,
+  hasFreshLocation,
   cancelPendingCameraMovement,
   isLocationPuckActive,
   setShow3DBuildings,
@@ -63,7 +65,8 @@ export function useHomeMapLocate({
 
     const mode = modeRef.current;
     const viewport = locationViewportRef.current;
-    if (mode === 'centered' && viewport && isLocationPuckActive) {
+    // A provisional center can outlive its correction window. Retry instead of following a stale fix.
+    if (mode === 'centered' && viewport && isLocationPuckActive && hasFreshLocation()) {
       cancelPendingCameraMovement();
       const request = { kind: 'follow' } as const;
       requestRef.current = request;

@@ -131,6 +131,7 @@ export default function HomeScreen() {
     handleFollowInterrupted,
   } = useHomeMapLocate({
     handleLocate,
+    hasFreshLocation: walking.locate.hasFreshLocation,
     cancelPendingCameraMovement,
     isLocationPuckActive,
     setShow3DBuildings,
