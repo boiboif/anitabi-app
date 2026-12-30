@@ -11,7 +11,7 @@ import { useIsFocused, usePreventRemove } from 'expo-router';
 import { useLayoutEffect, useRef, useState } from 'react';
 
 type OriginError = Extract<WalkingOriginResult, { error: string }>['error'];
-type PreviewError = Exclude<WalkingRouteErrorCode | OriginError, 'cancelled'>;
+export type PreviewError = Exclude<WalkingRouteErrorCode | OriginError, 'cancelled'>;
 
 export type PreviewRoute = {
   route: WalkingRoute;
