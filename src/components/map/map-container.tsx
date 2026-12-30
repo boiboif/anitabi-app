@@ -73,13 +73,15 @@ type Props = {
   onCameraChange?: (state: MapViewportState) => void;
   /** Reports the viewport immediately so point selection can use the current camera state. */
   onViewportChange?: (state: MapViewportState & { heading: number; pitch: number }) => void;
-  onCameraAnimationStart?: (duration: number) => void;
+  onCameraAnimationStart?: (duration: number, target: { centerCoordinate: MapCoordinate }) => void;
   onCameraGestureStart?: () => void;
   onMapIdle?: () => void;
   onMapReady?: () => void;
   mode?: 'browse' | 'plan';
-  /** Replace the plan's interactive markers without replacing the native map. */
-  planRouteLayer?: ReactElement;
+  /** Replace interactive markers without replacing the native map. */
+  walkingRouteLayer?: ReactElement;
+  walkingRouteHeaderHeight?: number;
+  onPreviewWalk?: () => void;
   selectedPoint?: MapPointReference | null;
   /** The plan screen owns its selection independently of the browse map. */
   nearbyLocation?: NearbyMapLocation | null;
@@ -87,6 +89,8 @@ type Props = {
   selectedBangumiIds?: number[];
   maxPointMarkerDiameter?: number;
   onPointSelect?: (point: MapPointReference) => void;
+  /** Home owns camera adjustments after the browse store has selected the point. */
+  onBrowsePointPress?: (point: MapPointReference) => void;
   onMapPress?: () => void;
   locationPuckActive?: boolean;
   locationPuckRevision?: number;
@@ -189,13 +193,16 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
     onMapIdle,
     onMapReady,
     mode = 'browse',
-    planRouteLayer,
+    walkingRouteLayer,
+    walkingRouteHeaderHeight = 0,
+    onPreviewWalk,
     selectedPoint,
     nearbyLocation,
     onNearbyLocationOpen,
     selectedBangumiIds,
     maxPointMarkerDiameter,
     onPointSelect,
+    onBrowsePointPress,
     onMapPress,
     locationPuckActive = true,
     locationPuckRevision = 0,
@@ -210,7 +217,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
 ) {
   const { i18n } = useTranslation();
   const isPlanMode = mode === 'plan';
-  const showingRoute = isPlanMode && !!planRouteLayer;
+  const showingRoute = !!walkingRouteLayer;
   const language = resolveLanguageTag(i18n.resolvedLanguage);
   const mapLabelLocale = language === 'zh-CN' ? 'zh-Hans' : language;
   const [zoom, setZoom] = useState(MAP_DEFAULT_ZOOM);
@@ -221,7 +228,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   const navigation = useNavigation();
   const storedSelectedMapPoint = useMapBrowse((state) => state.selectedMapPoint);
   const storedNearbyMapLocation = useMapBrowse((state) => state.nearbyMapLocation);
-  const nearbyMapLocation = isPlanMode ? (nearbyLocation ?? null) : storedNearbyMapLocation;
+  const nearbyMapLocation = showingRoute ? null : isPlanMode ? (nearbyLocation ?? null) : storedNearbyMapLocation;
   const filteredBangumiId = useMapBrowse((state) => state.filteredBangumiId);
   const selectedMapBangumiIds = useMapBangumiFilter((state) => state.selectedBangumiIds);
   const focusPointFromNearby = useMapBrowse((state) => state.focusPointFromNearby);
@@ -304,7 +311,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
         selectedPointData.bangumi.id, selectedPointData.point.id, showPointImageMarkers, selectedPointData.point.image,
       )
     : null;
-  const popupKey = !isPlanMode && selectedPointData
+  const popupKey = !isPlanMode && !showingRoute && selectedPointData
     ? JSON.stringify([selectedPointData.bangumi.id, selectedPointData.point.id, ...selectedPointData.point.geo])
     : null;
   const popupLayoutKey = popupKey;
@@ -315,11 +322,16 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
     nearbyLocation: NearbyMapLocation | null;
     selectedMarkerKey: string | null;
     onPointSelect: Props['onPointSelect'];
+    onBrowsePointPress: Props['onBrowsePointPress'];
     onMapPress: Props['onMapPress'];
     onNearbyLocationOpen: Props['onNearbyLocationOpen'];
   } | null>(null);
   const hasFocusedMapRef = useRef(false);
   const ignoreNextFocusCameraEventRef = useRef(false);
+
+  useLayoutEffect(() => {
+    browsePressRevisionRef.current++;
+  }, [isPlanMode, showingRoute]);
 
   useLayoutEffect(() => {
     committedPopupLayoutKeyRef.current = popupLayoutKey;
@@ -337,9 +349,15 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
     };
   }, [popupLayoutKey]);
 
+  // Each visibility request belongs to its original popup. Remounting
+  // the same point after a walk must not move the restored camera again.
+  const lastVisibilityIdRef = useRef<number | undefined>(undefined);
+  const cancelledVisibilityIdRef = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     measuredLayoutRequestRef.current = null;
-    pendingVisibilityRef.current = !isPlanMode && visibilityRequest
+    if (visibilityRequest) lastVisibilityIdRef.current = visibilityRequest.id;
+    if (showingRoute) cancelledVisibilityIdRef.current = lastVisibilityIdRef.current;
+    pendingVisibilityRef.current = !isPlanMode && !showingRoute && visibilityRequest && visibilityRequest.id !== cancelledVisibilityIdRef.current
       ? { request: visibilityRequest, cameraRevision: cameraRevisionRef.current, selectionRevision: browsePressRevisionRef.current,
         obstacles: visibilityObstaclesRef.current, attempts: 0, waitingForIdle: false, waitingForCameraEvents: false, checking: false, generation: 0 }
       : null;
@@ -349,7 +367,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
       measuredLayoutRequestRef.current = null;
       pendingVisibilityRef.current = null;
     };
-  }, [cancelVisibilityTimer, isPlanMode, visibilityRequest, waitForCameraEvents]);
+  }, [cancelVisibilityTimer, isPlanMode, showingRoute, visibilityRequest, waitForCameraEvents]);
 
   const handlePopupLayout = useCallback((requestId: number | undefined, width: number, height: number) => {
     const pending = pendingVisibilityRef.current;
@@ -400,7 +418,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
       pending.waitingForIdle = true;
       // The projected correction preserves zoom, heading and pitch. Recheck after
       // the animation because perspective can change the screen-space offset.
-      onCameraAnimationStart?.(350);
+      onCameraAnimationStart?.(350, { centerCoordinate: [center[0], center[1]] });
       camera.setCamera({ centerCoordinate: center, animationMode: 'easeTo', animationDuration: 350 });
     }).catch(() => {
       if (pendingVisibilityRef.current === pending && pending.generation === generation) pendingVisibilityRef.current = null;
@@ -463,10 +481,6 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   }, [styleIndex]);
 
   useLayoutEffect(() => {
-    browsePressRevisionRef.current++;
-  }, [isPlanMode, showingRoute]);
-
-  useLayoutEffect(() => {
     planSelectionRevisionRef.current++;
   }, [isPlanMode, selectedPoint, nearbyLocation]);
 
@@ -486,12 +500,12 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   useLayoutEffect(() => {
     pointSelectionRef.current = showingRoute ? null : {
       isPlanMode, selectedPointData, selectedPoint: selectedPoint ?? null,
-      nearbyLocation: nearbyLocation ?? null, selectedMarkerKey, onPointSelect, onMapPress, onNearbyLocationOpen,
+      nearbyLocation: nearbyLocation ?? null, selectedMarkerKey, onPointSelect, onBrowsePointPress, onMapPress, onNearbyLocationOpen,
     };
     return () => {
       pointSelectionRef.current = null;
     };
-  }, [isPlanMode, showingRoute, onMapPress, onPointSelect, onNearbyLocationOpen, selectedMarkerKey, selectedPointData, selectedPoint, nearbyLocation]);
+  }, [isPlanMode, showingRoute, onMapPress, onPointSelect, onBrowsePointPress, onNearbyLocationOpen, selectedMarkerKey, selectedPointData, selectedPoint, nearbyLocation]);
 
   useEffect(() => {
     if (nearbyLocationId === undefined || !nearbyGeo) return;
@@ -704,10 +718,13 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   // callback independent prevents popup dismissal from invalidating the full point source.
   const handleBrowsePointSelect = useCallback(
     (point: Bangumi['points'][number], bangumi: Bangumi) => {
+      const selection = pointSelectionRef.current;
+      if (selection?.isPlanMode !== false) return;
       browsePressRevisionRef.current++;
       const selected = useMapBrowse.getState().selectedMapPoint;
-      if (selected?.bangumiId === bangumi.id && selected.pointId === point.id) return;
-      selectMapPoint({ bangumiId: bangumi.id, pointId: point.id });
+      const reference = { bangumiId: bangumi.id, pointId: point.id };
+      if (selected?.bangumiId !== bangumi.id || selected.pointId !== point.id) selectMapPoint(reference);
+      selection.onBrowsePointPress?.(reference);
     },
     [selectMapPoint],
   );
@@ -861,10 +878,11 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   );
 
   const handleNearbyPointPress = (point: Bangumi['points'][number], bangumi: Bangumi) => {
+    const selection = pointSelectionRef.current;
+    if (!selection) return;
     browsePressRevisionRef.current++;
     const reference = { bangumiId: bangumi.id, pointId: point.id };
-    const selection = pointSelectionRef.current;
-    if (selection?.isPlanMode) {
+    if (selection.isPlanMode) {
       selection.onPointSelect?.(reference);
       selection.onMapPress?.();
     } else {
@@ -874,6 +892,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
 
   const handleBangumiIconPress = useCallback(
     (bangumi: Bangumi) => {
+      if (pointSelectionRef.current?.isPlanMode !== false) return;
       browsePressRevisionRef.current++;
       openBangumiDetails(bangumi.id);
     },
@@ -888,7 +907,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
         styleURL={MAP_STYLES[styleIndex].url}
         localizeLabels={{ locale: mapLabelLocale }}
         compassEnabled
-        compassPosition={{ top: insets.top + (showingRoute ? 8 : MAP_COMPASS_TOP_OFFSET), right: 8 }}
+        compassPosition={{ top: insets.top + (showingRoute ? walkingRouteHeaderHeight + 8 : MAP_COMPASS_TOP_OFFSET), right: 8 }}
         scaleBarEnabled={true}
         scaleBarPosition={scaleBarPosition ?? { right: 0, bottom: 8 }}
         onLayout={({ nativeEvent: { layout } }) => {
@@ -1011,13 +1030,13 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
 
         {!isPlanMode && (
           <SelectedMapPointLayer
-            selected={selectedPointData}
+            selected={showingRoute ? null : selectedPointData}
             maxVisualDiameter={maxPointMarkerDiameter}
             onPress={handlePointSelect}
           />
         )}
-        {showingRoute && planRouteLayer}
-        {!isPlanMode && selectedPointData ? (
+        {walkingRouteLayer}
+        {!isPlanMode && !showingRoute && selectedPointData ? (
           <MarkerView
             // Keep the annotation's position and content together when changing points.
             key={popupKey}
@@ -1051,7 +1070,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
                 handlePopupLayout(pendingVisibilityRef.current?.request.id, layout.width, layout.height);
               }}
             >
-              <PopupCard point={selectedPointData.point} bangumi={selectedPointData.bangumi} />
+              <PopupCard point={selectedPointData.point} bangumi={selectedPointData.bangumi} onPreviewWalk={onPreviewWalk} />
             </View>
           </MarkerView>
         ) : null}

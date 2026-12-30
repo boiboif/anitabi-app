@@ -207,7 +207,7 @@ function groupPoints(
   return groupPointsForDetails(points, getBangumiTitle(bangumi, language), unnamedCollectionLabel);
 }
 
-function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsDismiss: () => void) {
+function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsDismiss: () => void, suspended = false) {
   const sheetRef = useRef<TrueSheet>(null);
   const flashListRef = useRef<FlashListRef<FlatItem>>(null);
   const isSheetPresentedRef = useRef(false);
@@ -221,6 +221,7 @@ function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsD
   const currentScrollOffsetRef = useRef(0);
   const pendingScrollRestoreOffsetRef = useRef<number | null>(null);
   const isRouteFocused = useIsFocused();
+  const suspendedRef = useRef(suspended);
   const navigation = useNavigation();
   // Keep the mounted work intact until native dismissal finishes, even when the
   // store selection clears or the route blurs. Each mount has its own event token.
@@ -235,7 +236,7 @@ function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsD
   const bangumiId = session.bangumi?.id;
 
   // Render uses the focus context; navigation.isFocused() can still read the previous state.
-  if (!session.bangumi && isRouteFocused && requestedBangumi) {
+  if (!session.bangumi && isRouteFocused && !suspended && requestedBangumi) {
     setSession({ bangumi: requestedBangumi, key: session.key + 1 });
   }
 
@@ -265,10 +266,20 @@ function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsD
     };
   }, [bangumiId, session]);
 
+  // Walking temporarily covers the details without blurring the home route or
+  // clearing its work, filter, detent and scroll position. Native events can lag.
+  useLayoutEffect(() => {
+    suspendedRef.current = suspended;
+    if (suspended && isSheetDismissingRef.current) isDismissRequestedRef.current = true;
+  }, [suspended]);
+
   // Native dismiss/load events from an unmounted sheet must not affect its replacement.
   const isCurrentSession = () => activeSessionRef.current === session && session.bangumi !== undefined;
   const isCurrentFocusedSession = () =>
-    isCurrentSession() && navigation.isFocused() && useMapBrowse.getState().openedBangumiDetailsId === bangumiId;
+    isCurrentSession() &&
+    !suspendedRef.current &&
+    navigation.isFocused() &&
+    useMapBrowse.getState().openedBangumiDetailsId === bangumiId;
 
   // Close during native presentation on Android. On iOS, the onDidPresent
   // handler rechecks route focus and selection before closing the session.
@@ -283,11 +294,11 @@ function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsD
   }, []);
 
   useEffect(() => {
-    if (session.bangumi && (!isRouteFocused || requestedBangumi?.id !== session.bangumi.id)) {
+    if (session.bangumi && (suspended || !isRouteFocused || requestedBangumi?.id !== session.bangumi.id)) {
       if (!isRouteFocused) isRouteDismissRequestedRef.current = true;
       dismissSheet();
     }
-  }, [dismissSheet, isRouteFocused, requestedBangumi?.id, session]);
+  }, [dismissSheet, isRouteFocused, requestedBangumi?.id, session, suspended]);
 
   const handleSheetWillDismiss = () => {
     if (!isCurrentSession()) return;
@@ -393,7 +404,7 @@ function useBangumiDetailSheet(requestedBangumi: Bangumi | undefined, onDetailsD
   };
 }
 
-function BangumiDetailSheet() {
+function BangumiDetailSheet({ suspended = false }: { suspended?: boolean }) {
   const { t, i18n } = useTranslation();
   const bangumis = useMapData((state) => state.data)?.data.bangumis;
   const openedBangumiDetailsId = useMapBrowse((state) => state.openedBangumiDetailsId);
@@ -415,7 +426,7 @@ function BangumiDetailSheet() {
     shouldRenderSheet,
     sheetKey,
     sheetRef,
-  } = useBangumiDetailSheet(requestedBangumi, closeBangumiDetails);
+  } = useBangumiDetailSheet(requestedBangumi, closeBangumiDetails, suspended);
   const theme = useTheme();
   const sectionHeaderBackground = theme['color-2'].val;
   const sectionHeaderRippleColor = theme['color-5'].val;
@@ -689,6 +700,7 @@ function BangumiDetailSheet() {
       onWillDismiss={handleSheetWillDismiss}
       onDidDismiss={handleSheetDismiss}
       onDidBlur={handleSheetBlur}
+      onBackPress={suspended ? () => false : undefined}
       onDetentChange={handleDetentChange}
       style={{ flex: 1, paddingTop: 26 }}
     >

@@ -1,3 +1,4 @@
+import { MapMarkerSelectionContext } from '@/components/map/map-marker-selection';
 import {
   MAP_BANGUMI_ICON_PRIORITY_ZOOM_STOPS,
   MAP_ICON_ZOOM_THRESHOLD,
@@ -13,7 +14,7 @@ import { useMapBrowse } from '@/store/use-map-browse';
 import { Images, ShapeSource, SymbolLayer } from '@rnmapbox/maps';
 import { Directory, File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { ComponentProps, memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { ComponentProps, memo, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 // ===========================================================================
@@ -174,13 +175,14 @@ type Props = {
 };
 
 function BangumiIconLayer({ sourceID }: { sourceID?: string }) {
+  const hidden = useContext(MapMarkerSelectionContext) === 'hidden';
   const filteredBangumiId = useMapBrowse((state) => state.filteredBangumiId);
   const selectedMapBangumiIds = useMapBangumiFilter((state) => state.selectedBangumiIds);
 
-  // 官网在作品详情或多作品筛选模式下隐藏整个作品 icon 图层。
+  // 仅在子图层隐藏作品图标，保留作品数据源与已注册的图片。
   const bangumiIconFilter: ComponentProps<typeof SymbolLayer>['filter'] =
-    filteredBangumiId !== null || selectedMapBangumiIds.length > 0
-      ? ['==', ['get', 'bangumiId'], -1]
+    hidden || filteredBangumiId !== null || selectedMapBangumiIds.length > 0
+      ? ['literal', false]
       : BANGUMI_ICON_PRIORITY_FILTER;
 
   return (

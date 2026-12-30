@@ -61,7 +61,14 @@ export default function PointNavigationButton({
 
   if (onPreviewWalk) {
     return (
-      <XStack w="32%" minW={96} maxW={112} h={44} ml="1" items="center">
+      <XStack
+        w={compact ? 88 : '32%'}
+        minW={compact ? undefined : 96}
+        maxW={112}
+        h={compact ? compactSize : 44}
+        ml={compact ? '2' : '1'}
+        items="center"
+      >
         {/* Keep both touch targets full height while the background sits inside the action row. */}
         <View
           position="absolute"
@@ -75,7 +82,7 @@ export default function PointNavigationButton({
           justify="center"
           pointerEvents="none"
         >
-          <View w={1} h={18} bg="background" opacity={0.46} />
+          <View w={1} h={compact ? 16 : 18} bg="background" opacity={0.46} />
         </View>
         <View
           flex={1}
@@ -91,7 +98,7 @@ export default function PointNavigationButton({
             onPreviewWalk();
           }}
         >
-          <WalkIcon size={22} color={theme.background.val} />
+          <WalkIcon size={compact ? 20 : 22} color={theme.background.val} />
         </View>
         <View
           flex={1}
@@ -104,7 +111,7 @@ export default function PointNavigationButton({
           accessibilityLabel={t('walking.external', { map: mapName })}
           onPress={openNavigation}
         >
-          <Navigation size={20} color="background" />
+          <Navigation size={compact ? 18 : 20} color="background" />
         </View>
       </XStack>
     );

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated December 29, 2026
+Last updated December 30, 2026
 
 This policy explains how Anitabi App and the project website handle information related to their use.
 
@@ -16,7 +16,7 @@ Uninstalling the app or clearing its data may delete this content. Your device's
 
 The app requests permissions only when you use the corresponding feature:
 
-- **Location** is used to show your position on the map, calculate straight-line distances on your device when sorting plan locations by distance, and plan walking routes from your current location.
+- **Location** is used to show your position on the map, calculate straight-line distances on your device when sorting plan locations by distance, plan walking routes, and provide live walking directions.
 - **Camera**: Captures pilgrimage comparison photos and scans pilgrimage-plan QR codes.
 - **Photos and media library**: Selects reference images and saves generated images.
 
@@ -24,12 +24,14 @@ You can deny or revoke permissions in system settings, but the related features 
 
 Viewing plan locations by distance requests foreground location permission separately. Its location listener stops when you turn off distance viewing, leave the plan page, or move the app to the background. Your current location and calculated distances are not written to the plan, and movement history is not stored.
 
+When you start navigation, the app uses foreground location updates to identify turns, deviations, and arrival on your device. Navigation pauses location updates in the background and resumes with a fresh position when you return. Updates for navigation stop when you end the trip, arrive, or leave the plan map. The app does not save your walking history.
+
 ## 3. Third-party services
 
 The app connects to the following third-party services:
 
 - **anitabi.cn**: Provides location, anime, and image data.
-- **Mapbox** provides maps and walking directions. When you request a walking route preview on the plan map or retry, the app sends your current coordinates and the destination coordinates to Mapbox to calculate the route. Viewing steps and adjusting the map do not send new routing requests. The app does not save a record of your movements.
+- **Mapbox** provides maps and walking directions. The app sends your current coordinates and the destination coordinates to Mapbox when you preview a route, when a sustained deviation triggers automatic rerouting, or when you manually retry routing. Walking along the route, viewing steps, and adjusting the map do not trigger new routing requests.
 - **Sentry**: Receives technical diagnostics such as crashes, performance data, app version, and device type. Default transmission of personally identifiable information (PII) is disabled.
 
 These services may process necessary network information such as IP addresses, request times, and device types according to their own privacy policies.

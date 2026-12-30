@@ -1,4 +1,5 @@
-import { Dices } from '@/components/icons';
+import { useAppTabBarInset } from '@/components/app-tab-bar-inset';
+import { ArrowLeft, Dices } from '@/components/icons';
 import BangumiDetailSheet from '@/components/map/bangumi-detail-sheet';
 import Building3DSwitch from '@/components/map/building-3d-switch';
 import LayerSwitch from '@/components/map/layer-switch';
@@ -10,37 +11,51 @@ import MapTopBangumiIcons from '@/components/map/map-top-bangumi-icons';
 import MapViewportPhotos from '@/components/map/map-viewport-photos';
 import PointImageMarkerSwitch from '@/components/map/point-image-marker-switch';
 import SearchBox from '@/components/ui/search-box';
+import { StrictButton as Button } from '@/components/ui/strict-button';
 import { useHomeMapLocate } from '@/hooks/use-home-map-locate';
-import { useMapLocate } from '@/hooks/use-map-locate';
+import { useHomeWalkingMode } from '@/hooks/use-home-walking-mode';
 import { useThemedMapStyle } from '@/hooks/use-themed-map-style';
+import { useWalkingMap } from '@/hooks/use-walking-map';
 import {
   FILTER_MODE_MAP_ICON_ZOOM_THRESHOLD_SHOW_IMAGE,
   MAP_3D_PITCH,
+  MAP_COMPASS_TOP_OFFSET,
   MAP_CONTROL_HIT_SLOP,
   MAP_CONTROL_ICON_SIZE,
   MAP_TOP_CONTROLS_TOP_OFFSET,
 } from '@/lib/constants';
 import { getBangumiOverviewBounds, getPointFlyToZoom } from '@/lib/map-camera';
-import type { Bangumi } from '@/services/types';
+import { ICON_BUTTON_ICON_SIZE } from '@/lib/ui-sizes';
+import type { Bangumi, Point } from '@/services/types';
 import { useMapBangumiFilter } from '@/store/use-map-bangumi-filter';
-import { useMapBrowse } from '@/store/use-map-browse';
+import { useMapBrowse, type MapPointReference } from '@/store/use-map-browse';
 import { useMapData } from '@/store/use-map-data';
 import type { MapViewportState } from '@/utils/map-viewport';
 import type { ViewportImagePoint } from '@/utils/map-viewport-points';
 import type { Camera, CameraStop } from '@rnmapbox/maps';
 import { useIsFocused, useNavigation, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Pressable, StyleSheet, type LayoutRectangle } from 'react-native';
+import { Alert, Platform, Pressable, StyleSheet, type LayoutRectangle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { View, YStack } from 'tamagui';
 
 type CameraState = MapViewportState;
 
-type RandomPointCandidate = { bangumiId: number; pointId: string };
+type BrowseView = { center: [number, number]; zoom: number; heading: number; pitch: number };
+type CameraTarget = Pick<CameraStop, 'heading' | 'pitch'> & {
+  centerCoordinate?: BrowseView['center'];
+  zoomLevel?: number;
+};
+const BROWSE_PADDING = { paddingTop: 0, paddingLeft: 0, paddingRight: 0, paddingBottom: 0 };
 const PHOTO_FLY_DURATION_MS = 1000;
+const RESTORE_VIEW_DURATION_MS = 400;
 
-function buildRandomPointCandidates(bangumis: Bangumi[]): RandomPointCandidate[] {
+function pointCameraTarget(point: Point): CameraTarget {
+  return { centerCoordinate: [point.geo[1], point.geo[0]], zoomLevel: getPointFlyToZoom(point.density) };
+}
+
+function buildRandomPointCandidates(bangumis: Bangumi[]): MapPointReference[] {
   return bangumis.flatMap((bangumi) =>
     bangumi.points
       .filter((point) => point.geo[0] !== 0 || point.geo[1] !== 0)
@@ -66,16 +81,17 @@ export default function HomeScreen() {
   const { t } = useTranslation();
   const cameraRef = useRef<Camera>(null);
   const cameraAnimationEndRef = useRef(0);
-  const cameraOrientationTargetRef = useRef<Pick<CameraStop, 'heading' | 'pitch'> | undefined>(undefined);
-  const markCameraAnimationStart = useCallback((duration: number, orientation?: Pick<CameraStop, 'heading' | 'pitch'>) => {
+  const cameraTargetRef = useRef<CameraTarget | undefined>(undefined);
+  const markCameraAnimationStart = useCallback((duration: number, target?: CameraTarget) => {
     cameraAnimationEndRef.current = Date.now() + duration;
-    cameraOrientationTargetRef.current = orientation;
+    cameraTargetRef.current = target;
   }, []);
   const clearCameraAnimation = useCallback(() => {
     cameraAnimationEndRef.current = 0;
-    cameraOrientationTargetRef.current = undefined;
+    cameraTargetRef.current = undefined;
   }, []);
-  const { handleLocate, cancelPendingCameraMovement, isLocating, isLocationPuckActive, locationPuckRevision } = useMapLocate(cameraRef, markCameraAnimationStart);
+  const currentView = useRef<BrowseView | null>(null);
+  const beforeWalking = useRef<{ selection: MapPointReference; view: BrowseView } | null>(null);
   const [isCameraReady, setIsCameraReady] = useState(false);
   const insets = useSafeAreaInsets();
   const data = useMapData((state) => state.data);
@@ -90,29 +106,62 @@ export default function HomeScreen() {
     bounds: null,
   });
   const [show3DBuildings, setShow3DBuildings] = useState(false);
+  const bangumis = useMemo(() => data?.data.bangumis ?? [], [data]);
+  const selectedPoint = useMapBrowse((state) => state.selectedMapPoint);
+  const work = selectedPoint && bangumis.find((item) => item.id === selectedPoint.bangumiId);
+  const point = work?.points.find((item) => item.id === selectedPoint?.pointId);
+  // NativeTabs already reserves the Android system inset while its bar is hidden.
+  const cardBottom = 24 + (Platform.OS === 'android' ? 0 : insets.bottom);
+  const walking = useWalkingMap({
+    cameraRef,
+    isMapReady: isCameraReady,
+    insets,
+    cardBottom,
+    resolved: work && point ? { bangumi: work, point } : null,
+    onCameraAnimationStart: markCameraAnimationStart,
+  });
+  const { preview, guidance, endWalking } = walking;
+  useHomeWalkingMode(!!preview, endWalking);
+  const { handleLocate, cancelPendingCameraMovement, isLocating, isLocationPuckActive, locationPuckRevision } = walking.locate;
   const {
     locationViewportRef,
     locateButtonMode,
     handleLocatePress,
     stopLocationTracking,
     handleFollowInterrupted,
-  } = useHomeMapLocate({ handleLocate, cancelPendingCameraMovement, isLocationPuckActive, setShow3DBuildings });
+  } = useHomeMapLocate({
+    handleLocate,
+    cancelPendingCameraMovement,
+    isLocationPuckActive,
+    setShow3DBuildings,
+  });
   const [showPointImageMarkers, setShowPointImageMarkers] = useState(true);
   const nextVisibilityRequestId = useRef(0);
   const [visibilityRequest, setVisibilityRequest] = useState<{ id: number; bangumiId: number; pointId: string; interruptCamera?: boolean; cameraAnimationEndTime?: number } | null>(null);
   const [searchContainerLayout, setSearchContainerLayout] = useState<LayoutRectangle | null>(null);
-  const [searchLayout, setSearchLayout] = useState<LayoutRectangle | null>(null);
+  const [upperControls, setUpperControls] = useState<LayoutRectangle | null>(null);
+  const [lowerControls, setLowerControls] = useState<LayoutRectangle | null>(null);
   const [photosLayout, setPhotosLayout] = useState<LayoutRectangle | null>();
+  const openedBangumiDetailsId = useMapBrowse((state) => state.openedBangumiDetailsId);
+  const tabBarInset = useAppTabBarInset();
+  const { mapSize } = walking;
   const visibilityObstacles = useMemo(() => {
     const obstacles: LayoutRectangle[] = [];
-    if (searchContainerLayout && searchLayout) obstacles.push({
-      ...searchLayout,
-      x: searchContainerLayout.x + searchLayout.x,
-      y: searchContainerLayout.y + searchLayout.y,
-    });
+    if (searchContainerLayout) {
+      // The status bar, search field and work filters occupy the same top strip.
+      obstacles.push({ ...searchContainerLayout, y: 0, height: searchContainerLayout.y + searchContainerLayout.height });
+    }
+    if (upperControls) {
+      const y = insets.top + MAP_COMPASS_TOP_OFFSET;
+      obstacles.push({ ...upperControls, y, height: upperControls.y + upperControls.height - y });
+    }
+    if (lowerControls && openedBangumiDetailsId === null) obstacles.push(lowerControls);
     if (photosLayout) obstacles.push(photosLayout);
+    if (tabBarInset) {
+      obstacles.push({ x: 0, y: mapSize.height - tabBarInset, width: mapSize.width, height: tabBarInset });
+    }
     return obstacles;
-  }, [searchContainerLayout, searchLayout, photosLayout]);
+  }, [searchContainerLayout, upperControls, lowerControls, openedBangumiDetailsId, insets.top, photosLayout, tabBarInset, mapSize]);
   const setCameraRef = useCallback((camera: Camera | null) => {
     cameraRef.current = camera;
     if (!camera) clearCameraAnimation();
@@ -121,9 +170,7 @@ export default function HomeScreen() {
   const handleCameraChange = useCallback((nextCameraState: CameraState) => {
     setCameraState(nextCameraState);
   }, []);
-  const bangumis = useMemo(() => data?.data.bangumis ?? [], [data]);
-  const randomPointCandidatesRef = useRef<{ bangumis: Bangumi[]; candidates: RandomPointCandidate[] } | null>(null);
-  const openedBangumiDetailsId = useMapBrowse((state) => state.openedBangumiDetailsId);
+  const randomPointCandidatesRef = useRef<{ bangumis: Bangumi[]; candidates: MapPointReference[] } | null>(null);
   const mapCameraRequest = useMapBrowse((state) => state.mapCameraRequest);
   const focusPointFromMapControl = useMapBrowse((state) => state.focusPointFromMapControl);
   const completeMapCameraRequest = useMapBrowse((state) => state.completeMapCameraRequest);
@@ -154,8 +201,70 @@ export default function HomeScreen() {
     () => bangumis?.find((bangumi) => bangumi.id === openedBangumiDetailsId) ?? null,
     [bangumis, openedBangumiDetailsId],
   );
+
+  function openWalkingPreview() {
+    if (!selectedPoint || beforeWalking.current || !navigation.isFocused()) return;
+    if (useMapBrowse.getState().selectedMapPoint !== selectedPoint) return;
+    nextVisibilityRequestId.current++;
+    setVisibilityRequest(null);
+    const release = stopLocationTracking();
+    cancelPendingCameraMovement();
+    walking.open(release);
+  }
+
+  useLayoutEffect(() => {
+    // Location can cancel before React commits the first loading frame. Only
+    // take ownership of the browse camera if a preview actually appeared.
+    if (!preview || beforeWalking.current || !point || !selectedPoint) return;
+    const browse = useMapBrowse.getState();
+    if (browse.selectedMapPoint !== selectedPoint) return;
+    const view = currentView.current;
+    // Use the end of a flight, popup adjustment or tilt. Each animation only
+    // overrides the camera properties that it actually changes.
+    const target = Date.now() < cameraAnimationEndRef.current ? cameraTargetRef.current : undefined;
+    const pendingPoint = browse.mapCameraRequest?.kind === 'point' || !view;
+    beforeWalking.current = {
+      selection: selectedPoint,
+      view: {
+        center: pendingPoint ? [point.geo[1], point.geo[0]] : target?.centerCoordinate ?? view.center,
+        zoom: pendingPoint ? getPointFlyToZoom(point.density) : target?.zoomLevel ?? view.zoom,
+        heading: target?.heading ?? view?.heading ?? 0,
+        pitch: target?.pitch ?? view?.pitch ?? (show3DBuildings ? MAP_3D_PITCH : 0),
+      },
+    };
+    if (browse.mapCameraRequest) completeMapCameraRequest(browse.mapCameraRequest.id);
+    clearCameraAnimation();
+  }, [clearCameraAnimation, completeMapCameraRequest, point, preview, selectedPoint, show3DBuildings]);
+
+  useLayoutEffect(() => {
+    const saved = beforeWalking.current;
+    const camera = cameraRef.current;
+    if (!saved || preview || !isRouteFocused || !isCameraReady || !camera || !navigation.isFocused()) return;
+    beforeWalking.current = null;
+    const browse = useMapBrowse.getState();
+    if (browse.mapCameraRequest) return;
+    if (browse.selectedMapPoint !== saved.selection) {
+      camera.setCamera({ padding: BROWSE_PADDING, animationDuration: 0 });
+      return;
+    }
+    const { center, zoom, heading, pitch } = saved.view;
+    currentView.current = saved.view;
+    const target = { centerCoordinate: center, zoomLevel: zoom, heading, pitch };
+    // Android can draw a zero-duration reset while the last delivered camera
+    // events still describe the walk. Use the plan map's animated return so
+    // viewport-dependent controls and photos receive the final browse zoom.
+    markCameraAnimationStart(RESTORE_VIEW_DURATION_MS, target);
+    camera.setCamera({
+      ...target,
+      padding: BROWSE_PADDING,
+      animationMode: 'easeTo',
+      animationDuration: RESTORE_VIEW_DURATION_MS,
+    });
+  }, [isCameraReady, isRouteFocused, markCameraAnimationStart, navigation, preview]);
+
   useEffect(() => {
     if (
+      preview ||
       !mapCameraRequest ||
       !data ||
       !isRouteFocused ||
@@ -187,6 +296,7 @@ export default function HomeScreen() {
           if (bounds.ne[0] === bounds.sw[0] && bounds.ne[1] === bounds.sw[1]) {
             camera.setCamera({
               centerCoordinate: bounds.ne,
+              padding: BROWSE_PADDING,
               zoomLevel: 14,
               animationMode: 'flyTo',
               animationDuration: 500,
@@ -198,10 +308,11 @@ export default function HomeScreen() {
       } else {
         const point = bangumi.points.find((item) => item.id === request.pointId);
         if (point) {
-          markCameraAnimationStart(1500);
+          const target = pointCameraTarget(point);
+          markCameraAnimationStart(1500, target);
           camera.setCamera({
-            centerCoordinate: [point.geo[1], point.geo[0]],
-            zoomLevel: getPointFlyToZoom(point.density),
+            ...target,
+            padding: BROWSE_PADDING,
             animationMode: 'flyTo',
             animationDuration: 1500,
           });
@@ -221,6 +332,7 @@ export default function HomeScreen() {
     markCameraAnimationStart,
     mapCameraRequest,
     navigation,
+    preview,
     stopLocationTracking,
   ]);
 
@@ -246,16 +358,24 @@ export default function HomeScreen() {
 
   const [styleIndex, setStyleIndex] = useThemedMapStyle();
   const handleStyleChange = async (nextStyleIndex: number) => {
+    const requestId = nextVisibilityRequestId.current;
     const release = stopLocationTracking();
     if (release) await release;
+    if (!navigation.isFocused() || requestId !== nextVisibilityRequestId.current) return;
     setStyleIndex(nextStyleIndex);
   };
   const handleCameraGestureStart = () => {
+    if (preview) {
+      walking.onGestureStart();
+      return;
+    }
     nextVisibilityRequestId.current++;
     clearCameraAnimation();
     stopLocationTracking();
   };
-  const handleViewportPointSelect = async ({ point, bangumi }: ViewportImagePoint) => {
+  // A marker press already selected the point. Only a photo press can redirect
+  // an ongoing flight and change zoom. Both need their popup controls reachable.
+  const revealPopup = async (reference: MapPointReference, photo?: Point) => {
     const requestId = ++nextVisibilityRequestId.current;
     const release = stopLocationTracking();
     cancelPendingCameraMovement();
@@ -266,31 +386,35 @@ export default function HomeScreen() {
     }
     const camera = cameraRef.current;
     const isCameraAnimating = !!camera && Date.now() < cameraAnimationEndRef.current;
-    if (isCameraAnimating) {
-      const orientation = cameraOrientationTargetRef.current;
-      markCameraAnimationStart(PHOTO_FLY_DURATION_MS, orientation);
+    if (photo && isCameraAnimating) {
+      const target = { ...cameraTargetRef.current, ...pointCameraTarget(photo) };
+      markCameraAnimationStart(PHOTO_FLY_DURATION_MS, target);
       // Camera.flyTo omits the mode in this rnmapbox version; specify it so
       // Android also starts a flight, preserving any pending orientation change.
       camera.setCamera({
-        centerCoordinate: [point.geo[1], point.geo[0]],
-        zoomLevel: getPointFlyToZoom(point.density),
+        ...target,
         animationMode: 'flyTo',
         animationDuration: PHOTO_FLY_DURATION_MS,
-        ...orientation,
       });
     }
-    useMapBrowse.getState().selectMapPoint({ bangumiId: bangumi.id, pointId: point.id });
-    setVisibilityRequest({ id: requestId, bangumiId: bangumi.id, pointId: point.id,
-      interruptCamera: isCameraAnimating, cameraAnimationEndTime: isCameraAnimating ? cameraAnimationEndRef.current : undefined });
+    if (photo) useMapBrowse.getState().selectMapPoint(reference);
+    setVisibilityRequest({
+      id: requestId,
+      ...reference,
+      interruptCamera: isCameraAnimating,
+      cameraAnimationEndTime: isCameraAnimating ? cameraAnimationEndRef.current : undefined,
+    });
   };
+  const handleViewportPointSelect = ({ point, bangumi }: ViewportImagePoint) =>
+    revealPopup({ bangumiId: bangumi.id, pointId: point.id }, point);
   const handle3DBuildingsChange = async (enabled: boolean) => {
-    nextVisibilityRequestId.current++;
+    const requestId = ++nextVisibilityRequestId.current;
     setVisibilityRequest(null);
     const release = stopLocationTracking();
     setShow3DBuildings(enabled);
     if (release) {
       await release;
-      if (!navigation.isFocused()) return;
+      if (!navigation.isFocused() || requestId !== nextVisibilityRequestId.current) return;
     }
     const camera = cameraRef.current;
     if (!camera) return;
@@ -304,91 +428,126 @@ export default function HomeScreen() {
   };
 
   return (
-    <View style={styles.container}>
+    <View style={styles.container} onLayout={walking.onLayout}>
       <MapContainer
         ref={setCameraRef}
+        onBrowsePointPress={preview ? undefined : revealPopup}
+        onPreviewWalk={point && !preview ? openWalkingPreview : undefined}
+        walkingRouteLayer={walking.layer}
+        walkingRouteHeaderHeight={walking.headerHeight}
+        scaleBarPosition={preview ? { left: 14, bottom: cardBottom + (walking.footerHeight ?? 0) + 12 } : undefined}
         insets={insets}
         bangumis={bangumis}
         styleIndex={styleIndex}
-        show3DBuildings={show3DBuildings}
+        show3DBuildings={!preview && show3DBuildings}
         showPointImageMarkers={showPointImageMarkers}
-        locationPuckActive={isLocationPuckActive}
+        locationPuckActive={isLocationPuckActive && preview?.phase !== 'ready'}
         locationPuckRevision={locationPuckRevision}
         locationViewportRef={locationViewportRef}
         onLocationFollowInterrupted={handleFollowInterrupted}
-        onCameraChange={handleCameraChange}
+        onCameraChange={preview ? undefined : handleCameraChange}
+        onViewportChange={({ center, zoom, heading, pitch }) => {
+          if (center && !preview) currentView.current = { center, zoom, heading, pitch };
+        }}
         onCameraAnimationStart={markCameraAnimationStart}
         onCameraGestureStart={handleCameraGestureStart}
-        visibilityRequest={visibilityRequest}
+        visibilityRequest={preview ? null : visibilityRequest}
         visibilityObstacles={visibilityObstacles}
-        visibilityObstaclesReady={!!searchContainerLayout && !!searchLayout && photosLayout !== undefined}
+        visibilityObstaclesReady={!!searchContainerLayout && !!upperControls && photosLayout !== undefined && tabBarInset !== null}
       />
 
-      <View
-        position="absolute"
-        l="0"
-        r="0"
-        t={insets.top === 0 ? '7px' : insets.top}
-        pt="7px"
-        z={0}
-        pointerEvents="box-none"
-        onLayout={({ nativeEvent: { layout } }) => setSearchContainerLayout(layout)}
-      >
-        <View mx="13px" onLayout={({ nativeEvent: { layout } }) => setSearchLayout(layout)}>
-          <SearchBox
-            onPress={() => {
-              router.navigate('/search');
-            }}
-            readOnly
-            placeholderTextColor="color-10"
-          />
-        </View>
-
-        <MapTopBangumiIcons
-          bangumis={bangumis}
-          zoom={cameraState.zoom}
-          bounds={cameraState.bounds}
-          footprint={cameraState.footprint}
-        />
-      </View>
-
-      {progress && <LoadingBadge progress={progress} insets={insets} onRetry={() => void initializeMapData()} />}
-
-      <MapViewportPhotos bangumis={bangumis} viewport={cameraState} onSelect={handleViewportPointSelect} onLayoutChange={setPhotosLayout} />
-
-      {!selectedBangumi && (
+      {!preview && (
         <>
-          <YStack r="7px" p={MAP_CONTROL_HIT_SLOP} position="absolute" b="26%" z={20} gap="13px">
-            <RandomPointButton onPress={handleRandomPoint} />
-            <LocateButton
-              loading={isLocating}
-              mode={locateButtonMode}
-              onPress={() => {
-                nextVisibilityRequestId.current++;
-                setVisibilityRequest(null);
-                void handleLocatePress();
-              }}
+          <View
+            position="absolute"
+            l="0"
+            r="0"
+            t={insets.top === 0 ? '7px' : insets.top}
+            pt="7px"
+            z={0}
+            pointerEvents="box-none"
+            onLayout={({ nativeEvent: { layout } }) => setSearchContainerLayout(layout)}
+          >
+            <View mx="13px">
+              <SearchBox
+                onPress={() => {
+                  router.navigate('/search');
+                }}
+                readOnly
+                placeholderTextColor="color-10"
+              />
+            </View>
+
+            <MapTopBangumiIcons
+              bangumis={bangumis}
+              zoom={cameraState.zoom}
+              bounds={cameraState.bounds}
+              footprint={cameraState.footprint}
             />
+          </View>
+
+          {progress && <LoadingBadge progress={progress} insets={insets} onRetry={() => void initializeMapData()} />}
+
+          <MapViewportPhotos bangumis={bangumis} viewport={cameraState} onSelect={handleViewportPointSelect} onLayoutChange={setPhotosLayout} />
+
+          {!selectedBangumi && (
+            <YStack
+              r="7px"
+              p={MAP_CONTROL_HIT_SLOP}
+              position="absolute"
+              b="26%"
+              z={20}
+              gap="13px"
+              onLayout={({ nativeEvent: { layout } }) => setLowerControls(layout)}
+            >
+              <RandomPointButton onPress={handleRandomPoint} />
+              <LocateButton
+                loading={isLocating}
+                mode={locateButtonMode}
+                onPress={() => {
+                  nextVisibilityRequestId.current++;
+                  setVisibilityRequest(null);
+                  void handleLocatePress();
+                }}
+              />
+            </YStack>
+          )}
+
+          <YStack
+            r="7px"
+            p={MAP_CONTROL_HIT_SLOP}
+            position="absolute"
+            t={insets.top + MAP_TOP_CONTROLS_TOP_OFFSET}
+            onLayout={({ nativeEvent: { layout } }) => setUpperControls(layout)}
+            z={20}
+            gap="13px"
+          >
+            {!selectedBangumi && <LayerSwitch styleIndex={styleIndex} onChange={handleStyleChange} />}
+            <Building3DSwitch enabled={show3DBuildings} onChange={handle3DBuildingsChange} />
+            {cameraState.zoom >= FILTER_MODE_MAP_ICON_ZOOM_THRESHOLD_SHOW_IMAGE && (
+              <PointImageMarkerSwitch visible={showPointImageMarkers} onChange={setShowPointImageMarkers} />
+            )}
           </YStack>
         </>
       )}
 
-      <YStack
-        r="7px"
-        p={MAP_CONTROL_HIT_SLOP}
-        position="absolute"
-        t={insets.top + MAP_TOP_CONTROLS_TOP_OFFSET}
-        z={20}
-        gap="13px"
-      >
-        {!selectedBangumi && <LayerSwitch styleIndex={styleIndex} onChange={handleStyleChange} />}
-        <Building3DSwitch enabled={show3DBuildings} onChange={handle3DBuildingsChange} />
-        {cameraState.zoom >= FILTER_MODE_MAP_ICON_ZOOM_THRESHOLD_SHOW_IMAGE && (
-          <PointImageMarkerSwitch visible={showPointImageMarkers} onChange={setShowPointImageMarkers} />
-        )}
-      </YStack>
+      <BangumiDetailSheet suspended={!!preview} />
 
-      <BangumiDetailSheet />
+      {preview && !guidance && (
+        <View position="absolute" l={insets.left + 13} t={insets.top} z={20} pointerEvents="box-none">
+          <Button
+            variant="quiet"
+            circular
+            w={40}
+            h={40}
+            p="0"
+            icon={<ArrowLeft size={ICON_BUTTON_ICON_SIZE} strokeWidth={2.25} color="primary" />}
+            onPress={walking.close}
+            aria-label={t('walking.homeBack')}
+          />
+        </View>
+      )}
+      {walking.card}
     </View>
   );
 }

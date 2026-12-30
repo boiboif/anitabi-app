@@ -177,7 +177,7 @@ const config: ExpoConfig = {
     [
       'expo-location',
       {
-        locationWhenInUsePermission: '用于在地图上显示当前位置、计算巡礼点距离，以及从当前位置规划步行路线。',
+        locationWhenInUsePermission: '用于在地图上显示当前位置、计算巡礼点距离、规划步行路线和提供实时步行导航。',
       },
     ],
     [

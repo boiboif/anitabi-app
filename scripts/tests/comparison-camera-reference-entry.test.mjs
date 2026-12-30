@@ -180,6 +180,28 @@ test('PointImage reports its main source URI only after a successful main-image 
   assert.doesNotThrow(() => unchangedEntry.props.onLoad({ source: { width: 640, height: 360 } }));
 });
 
+test('the same 220-wide popup forwards the current walking action alongside the camera and plan controls', () => {
+  const h = harness();
+  const previews = [];
+  for (const point of [pointA, pointB]) {
+    const popup = h.render('popup', { point, bangumi, onPreviewWalk: () => previews.push(point.id) });
+    assert.equal(popup.props.w, 220);
+    const actions = h.render('actions', find(popup, 'PointCardActions').props);
+    assert.equal(actions.props.justify, 'flex-end');
+    assert.equal(find(actions, 'AddToPlanButton').props.point, point);
+    const camera = find(actions, 'ComparisonCameraButton').props;
+    assert.equal(camera.point, point);
+    const directions = find(actions, 'PointNavigationButton').props;
+    assert.equal(directions.point, point);
+    assert.equal(directions.compact, true);
+    assert.equal(directions.compactSize, camera.compactSize);
+    directions.onPreviewWalk();
+  }
+  assert.deepEqual(previews, ['a', 'b']);
+  const previous = h.render('actions', find(h.popup(), 'PointCardActions').props);
+  assert.equal(find(previous, 'PointNavigationButton').props.onPreviewWalk, undefined);
+});
+
 test('popup uses h160 before main-image success and reuses successful h360 through the complete route chain', () => {
   const h = harness();
   let popup = h.popup();

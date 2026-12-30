@@ -23,6 +23,7 @@ function createHarness(platform = 'android') {
   let effects = [];
   let requested;
   let focused = true;
+  let suspended = false;
   let committedFocus = true;
   let isRendering = false;
   let openedId = null;
@@ -103,7 +104,7 @@ function createHarness(platform = 'android') {
           openedId = null;
           requested = undefined;
           dirty = true;
-        });
+        }, suspended);
       } finally {
         isRendering = false;
       }
@@ -129,6 +130,10 @@ function createHarness(platform = 'android') {
     },
     focus(value) {
       focused = value;
+      return render();
+    },
+    suspend(value) {
+      suspended = value;
       return render();
     },
     setNavigationFocus(value) {
@@ -326,6 +331,62 @@ test('returning during dismissal reopens without clearing the preserved work', (
   opened.handleSheetDismiss();
   assert.equal(app.render().sheetKey, reopened.sheetKey);
   assert.equal(app.openedId, workA.id);
+});
+
+test('walking hides details while home remains focused, then restores the filter, detent and list', () => {
+  const app = createHarness();
+  const opened = app.select(workA);
+  opened.handleSheetPresent();
+  opened.handleDetentChange({ nativeEvent: { index: 0 } });
+  opened.handleListScroll({ nativeEvent: { contentOffset: { y: 275 } } });
+  const closing = app.suspend(true);
+  assert.equal(app.dismissCalls, 1);
+  assert.equal(closing.selectedBangumi, workA);
+  opened.handleDetentChange({ nativeEvent: { index: 1 } });
+  opened.handleListScroll({ nativeEvent: { contentOffset: { y: 0 } } });
+  closing.handleSheetDismiss();
+  const hidden = app.render();
+  assert.equal(hidden.shouldRenderSheet, false);
+  assert.equal(hidden.selectedBangumi, workA);
+  assert.equal(app.openedId, workA.id);
+  assert.equal(app.clearCalls, 0);
+  const restored = app.suspend(false);
+  assert.equal(restored.shouldRenderSheet, true);
+  assert.equal(restored.initialDetentIndex, 0);
+  restored.handleSheetPresent();
+  restored.handleListLoad();
+  assert.deepEqual(app.restoredOffsets, [275]);
+  assert.deepEqual(app.mapActivations, [workA.id]);
+});
+
+test('closing walking before an in-flight sheet dismissal finishes only restores after dismissal', () => {
+  const app = createHarness();
+  const opened = app.select(workA);
+  opened.handleSheetPresent();
+  opened.handleSheetWillDismiss();
+  app.suspend(true);
+  assert.equal(app.suspend(false).sheetKey, opened.sheetKey);
+  opened.handleSheetDismiss();
+  const restored = app.render();
+  assert.equal(restored.selectedBangumi, workA);
+  assert.notEqual(restored.sheetKey, opened.sheetKey);
+  assert.equal(app.clearCalls, 0);
+});
+
+test('iOS opening callbacks from before walking see the current suspension and respect a new selection', () => {
+  const app = createHarness('ios');
+  const opened = app.select(workA);
+  opened.handleSheetWillPresent();
+  app.suspend(true);
+  assert.equal(app.dismissCalls, 0);
+  opened.handleSheetPresent();
+  assert.equal(app.dismissCalls, 1);
+  opened.handleSheetDismiss();
+  assert.equal(app.select(workB).shouldRenderSheet, false);
+  app.focus(false);
+  assert.equal(app.suspend(false).shouldRenderSheet, false);
+  assert.equal(app.focus(true).selectedBangumi, workB);
+  assert.equal(app.clearCalls, 0);
 });
 
 test('a different search result waits only for the old sheet dismissal and starts with fresh state', () => {

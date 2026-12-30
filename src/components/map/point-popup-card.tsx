@@ -16,9 +16,10 @@ type Props = {
   point: Point;
   bangumi: Bangumi;
   bangumiTitlePressEnabled?: boolean;
+  onPreviewWalk?: () => void;
 };
 
-export default function PopupCard({ point, bangumi, bangumiTitlePressEnabled = true }: Props) {
+export default function PopupCard({ point, bangumi, bangumiTitlePressEnabled = true, onPreviewWalk }: Props) {
   const { t, i18n } = useTranslation();
   const theme = useTheme();
   const [loadedThumbnailUri, setLoadedThumbnailUri] = useState<string>();
@@ -146,6 +147,7 @@ export default function PopupCard({ point, bangumi, bangumiTitlePressEnabled = t
             initialReferenceUri={loadedThumbnailUri === thumbnailUri ? thumbnailUri : undefined}
             showCamera
             showNavigation
+            onPreviewWalk={onPreviewWalk}
           />
         </View>
       </View>

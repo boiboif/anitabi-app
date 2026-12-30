@@ -135,7 +135,7 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
       if (dirty) {
         dirty = false;
         cursor = 0;
-        result = context.exports.useMapLocate(cameraRef, onCameraAnimationStart, requestOnFocus);
+        result = context.exports.useMapLocate(cameraRef, onCameraAnimationStart, requestOnFocus, config.suspended);
         puckStates.push([result.isLocationPuckActive, result.locationPuckRevision]);
         while (effects.length) effects.shift()();
       }
@@ -156,6 +156,11 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
     puckStates,
     appState,
     flush,
+    async suspend(suspended) {
+      config.suspended = suspended;
+      dirty = true;
+      await flush();
+    },
     get result() {
       return result;
     },
@@ -180,6 +185,20 @@ function deferred() {
   const promise = new Promise((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+test('walking guidance suspends the map location manager and restores it on exit', async () => {
+  const h = createHarness({ requestOnFocus: false });
+  await h.flush();
+  assert.equal(h.locationListeners.size, 1);
+  await h.suspend(true);
+  assert.equal(h.locationListeners.size, 0);
+  assert.equal(h.appListeners.size, 0);
+  assert.equal(h.result.isLocationPuckActive, false);
+  await h.suspend(false);
+  assert.equal(h.locationListeners.size, 1);
+  assert.equal(h.result.isLocationPuckActive, true);
+  assert.equal(h.requests, 0);
+});
 
 test('locate reports each camera animation immediately before issuing it', async () => {
   const h = createHarness({ trackCamera: true });

@@ -11,6 +11,7 @@ type Props = {
   showAddToPlan?: boolean;
   showCamera?: boolean;
   showNavigation?: boolean;
+  onPreviewWalk?: () => void;
   size?: number;
 };
 
@@ -21,6 +22,7 @@ export default function PointCardActions({
   showAddToPlan = true,
   showCamera = false,
   showNavigation = false,
+  onPreviewWalk,
   size = 36,
 }: Props) {
   if (!showAddToPlan && !showCamera && !showNavigation) return null;
@@ -38,7 +40,9 @@ export default function PointCardActions({
           compactSize={size}
         />
       ) : null}
-      {showNavigation ? <PointNavigationButton bare point={point} compact compactSize={size} /> : null}
+      {showNavigation ? (
+        <PointNavigationButton bare point={point} compact compactSize={size} onPreviewWalk={onPreviewWalk} />
+      ) : null}
     </XStack>
   );
 }

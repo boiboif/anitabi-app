@@ -8,14 +8,14 @@ import { useTranslation } from 'react-i18next';
 const EXIT_CONFIRMATION_WINDOW_MS = 2000;
 const DETAIL_DISMISS_BACK_GUARD_MS = 500;
 
-export function useDoubleBackExit() {
+export function useDoubleBackExit(suspended: boolean) {
   const { t } = useTranslation();
   const pathname = usePathname();
   const lastBackPressAt = useRef(0);
   const lastDetailsClosedAt = useRef(0);
 
   useEffect(() => {
-    if (Platform.OS !== 'android' || pathname !== '/') {
+    if (suspended || Platform.OS !== 'android' || pathname !== '/') {
       lastBackPressAt.current = 0;
       lastDetailsClosedAt.current = 0;
       return undefined;
@@ -56,5 +56,5 @@ export function useDoubleBackExit() {
       subscription.remove();
       unsubscribe();
     };
-  }, [pathname, t]);
+  }, [pathname, suspended, t]);
 }

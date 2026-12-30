@@ -88,6 +88,7 @@ export function useMapLocate(
   cameraRef: RefObject<Camera | null>,
   onCameraAnimationStart?: (duration: number, orientation?: Pick<CameraStop, 'heading' | 'pitch'>) => void,
   requestOnFocus = true,
+  suspended = false,
 ) {
   const { t } = useTranslation();
   const latestSnapshotRef = useRef<LocationSnapshot | null>(null);
@@ -228,6 +229,8 @@ export function useMapLocate(
 
   useFocusEffect(
     useCallback(() => {
+      // Real-time guidance owns its own foreground location subscription.
+      if (suspended) return;
       let cancelled = false;
       let stopWaitingForMapData: (() => void) | null = null;
       isFocusedRef.current = true;
@@ -324,6 +327,7 @@ export function useMapLocate(
       cancelPendingCameraMovement,
       recoverLocationProvider,
       requestOnFocus,
+      suspended,
       requestPermission,
       startLocationUpdates,
       stopLocationUpdates,

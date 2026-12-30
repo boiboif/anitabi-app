@@ -1,5 +1,6 @@
 import { CalendarDays, Heart, Map, User } from '@/components/icons';
 import { useDoubleBackExit } from '@/hooks/use-double-back-exit';
+import { HomeWalkingModeContext } from '@/hooks/use-home-walking-mode';
 import { hexToRgba } from '@/lib/color';
 import { useTabBarStyle } from '@/store/use-tab-bar-style';
 import type { IconProps } from '@tamagui/helpers-icon';
@@ -80,8 +81,17 @@ function TabItem({
 }
 
 export default function AppTabs() {
-  useDoubleBackExit();
+  const [walking, setWalking] = useState(false);
+  useDoubleBackExit(walking);
 
+  return (
+    <HomeWalkingModeContext value={setWalking}>
+      <TabLayout walking={walking} />
+    </HomeWalkingModeContext>
+  );
+}
+
+function TabLayout({ walking }: { walking: boolean }) {
   const { t } = useTranslation();
   const router = useRouter();
   const pathname = usePathname();
@@ -89,6 +99,7 @@ export default function AppTabs() {
   const colorScheme = useThemeName() === 'dark' ? 'dark' : 'light';
   const usesLiquidGlass = Platform.OS === 'ios' && Number.parseInt(Platform.Version, 10) >= 26;
   const useCustomBar = useTabBarStyle((state) => state.style === 'custom');
+  const showCustomBar = useCustomBar && !walking;
   const { bottom } = useSafeAreaInsets();
   const [tabBarHeight, setTabBarHeight] = useState<number | null>(null);
   const tabBarBottom = Math.max(bottom, Platform.OS === 'ios' ? 54 : 34);
@@ -102,10 +113,10 @@ export default function AppTabs() {
   const tabs = TAB_CONFIG.map((tab) => ({ ...tab, title: t(tab.label) }));
 
   return (
-    <AppTabBarInsetContext value={useCustomBar ? customBarInset : undefined}>
+    <AppTabBarInsetContext value={showCustomBar ? customBarInset : undefined}>
       <View flex={1} bg="pageBackground">
         <NativeTabs
-          hidden={useCustomBar}
+          hidden={useCustomBar || walking}
           disableHiddenAnimation
           sidebarAdaptable={false}
           labelVisibilityMode="labeled"
@@ -128,7 +139,7 @@ export default function AppTabs() {
           ))}
         </NativeTabs>
 
-        {useCustomBar && (
+        {showCustomBar && (
           <View
             rounded={CUSTOM_TAB_BAR_RADIUS}
             position="absolute"

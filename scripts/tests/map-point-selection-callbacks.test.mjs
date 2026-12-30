@@ -457,7 +457,7 @@ test('a plan walking preview invalidates in-flight taps and temporarily hides po
   h.setProject(() => projection.promise);
   h.pointPress('b');
   const layer = { type: 'WalkingLayer', props: {} };
-  const tree = h.update({ planRouteLayer: layer });
+  const tree = h.update({ walkingRouteLayer: layer });
   assert.equal(find(tree, 'WalkingLayer'), layer);
   assert.equal(find(tree, 'Provider').props.value, 'hidden');
   const marker = find(tree, 'SelectedPlanMapPointLayer').props;
@@ -469,7 +469,7 @@ test('a plan walking preview invalidates in-flight taps and temporarily hides po
   assert.equal(h.mapHandler, undefined);
   assert.equal(h.imageHandler, undefined);
   h.pointHandler(work.points[1], work);
-  const plan = h.update({ planRouteLayer: undefined });
+  const plan = h.update({ walkingRouteLayer: undefined });
   const restored = find(plan, 'SelectedPlanMapPointLayer').props;
   assert.equal(find(plan, 'PointImageMarkers').props.paused, false);
   assert.equal(find(plan, 'PointImageMarkers').props.selected, restored.selected);
@@ -481,6 +481,97 @@ test('a plan walking preview invalidates in-flight taps and temporarily hides po
   assert.ok(h.imageHandler);
   assert.ok(h.mapHandler);
   assert.deepEqual(plain(h.planSelectedPoint), reference('a'));
+});
+
+test('a browse walk keeps the map and large sources mounted while disabling their point interactions', async () => {
+  const h = createHarness('browse');
+  const viewports = [];
+  const browsePresses = [];
+  let gestures = 0;
+  let previews = 0;
+  let details = 0;
+  h.setBrowseState({ selectedMapPoint: reference('a'), openBangumiDetails: () => { details++; } });
+  find(h.initialTree, 'MapView').props.onDidFinishLoadingMap();
+  const browse = h.update({
+    onPreviewWalk: () => { previews++; },
+    onBrowsePointPress: (point) => browsePresses.push(plain(point)),
+    onViewportChange: (viewport) => viewports.push(viewport),
+    onCameraGestureStart: () => { gestures++; },
+  });
+  h.popupCard.props.onPreviewWalk();
+  assert.equal(previews, 1);
+  const oldIconPress = find(browse, 'BangumiIcons').props.onIconPress;
+  const oldImagePress = h.imageHandler;
+  const oldMapPress = h.mapHandler;
+  const query = deferred();
+  let queries = 0;
+  h.setQuery(() => { queries++; return query.promise; });
+  h.mapPress();
+  assert.equal(queries, 1);
+  const layer = { type: 'WalkingLayer', props: {} };
+  const route = h.update({ walkingRouteLayer: layer, walkingRouteHeaderHeight: 75 });
+  assert.equal(find(route, 'MapView').props.ref, find(browse, 'MapView').props.ref);
+  assert.equal(find(route, 'MapView').props.compassPosition.top, 83);
+  assert.equal(find(route, 'WalkingLayer'), layer);
+  assert.equal(find(route, 'Provider').props.value, 'hidden');
+  assert.equal(find(route, 'SelectedMapPointLayer').props.selected, null);
+  assert.equal(find(route, 'PointImageMarkers').props.paused, true);
+  assert.equal(find(route, 'BangumiIcons').props.onIconPress, oldIconPress);
+  assert.equal(h.pointHandler, find(browse, 'MapMarkers').props.onPointSelect);
+  assert.equal(h.imageHandler, undefined);
+  assert.equal(h.mapHandler, undefined);
+  assert.equal(h.popupMarker, undefined);
+  h.pointPress('b');
+  oldImagePress(work.points[2], work, screenPoint);
+  oldIconPress(work);
+  oldMapPress({ geometry: { coordinates: [139, 35] }, properties: { screenPointX: 100, screenPointY: 100 } });
+  assert.equal(queries, 1);
+  assert.equal(details, 0);
+  assert.deepEqual(h.browseSelections, []);
+  assert.deepEqual(browsePresses, [], 'stale source events must not schedule a camera correction during a walk');
+  h.moveCamera();
+  assert.equal(gestures, 1);
+  assert.deepEqual(plain(viewports[0].center), [139, 35]);
+  assert.equal(viewports[0].zoom, 12);
+  assert.equal(find(h.update({}), 'PointImageMarkers').props.zoom, 4.6);
+  const restored = h.update({ walkingRouteLayer: undefined });
+  query.resolve({ features: [] });
+  await flush();
+  assert.equal(h.browseClears, 0);
+  assert.equal(h.popupCard.props.point.id, 'a');
+  assert.equal(find(restored, 'Provider').props.value, null);
+  assert.equal(find(restored, 'PointImageMarkers').props.paused, false);
+  assert.equal(find(restored, 'SelectedMapPointLayer').props.selected.point.id, 'a');
+  assert.equal(h.mapHandler, oldMapPress);
+  h.pointPress('b');
+  assert.deepEqual(h.browseSelections, [reference('b')]);
+  assert.deepEqual(browsePresses, [reference('b')]);
+});
+
+test('a walk hides nearby locations, ignores stale nearby taps and cancels a pending place lookup', async () => {
+  const h = createHarness('browse');
+  const query = deferred();
+  let focused = false;
+  h.setBrowseState({
+    nearbyMapLocation: { id: 1, geo: [35, 139], place: null },
+    focusPointFromNearby: () => { focused = true; },
+  });
+  h.update({ onPreviewWalk: () => {} });
+  const nearby = h.nearbyCard;
+  assert.equal(nearby.props.onPreviewWalk, undefined);
+  h.setQuery(() => query.promise);
+  h.mapPress();
+  h.update({ walkingRouteLayer: { type: 'WalkingLayer', props: {} } });
+  assert.equal(h.nearbyCard, undefined);
+  nearby.props.onPointPress(work.points[1], work);
+  assert.equal(focused, false);
+  h.update({ walkingRouteLayer: undefined });
+  query.resolve({ features: [{ properties: { name: 'Late POI' } }] });
+  await flush();
+  assert.equal(h.nearbyCard.props.place, null);
+  assert.deepEqual(h.nearbyOpens, []);
+  h.nearbyCard.props.onPointPress(work.points[1], work);
+  assert.equal(focused, true);
 });
 
 function assertGeo(actual, expected) {
@@ -519,6 +610,38 @@ function createInterruptedVisibilityHarness() {
   h.update({ visibilityRequest: { id: 1, ...reference('a'), interruptCamera: true } });
   return { h, commands };
 }
+
+test('an old popup projection cannot move the camera after returning from the route to the same point', async () => {
+  const { h, commands } = createPhotoVisibilityHarness([40, 300]);
+  const projection = deferred();
+  h.setProject(() => projection.promise);
+  h.layoutPopup(220, 200);
+  assert.equal(h.projected.length, 1);
+  h.update({ walkingRouteLayer: { type: 'WalkingLayer', props: {} } });
+  h.update({ walkingRouteLayer: undefined });
+  h.layoutPopup(220, 200);
+  projection.resolve([40, 300]);
+  await flush();
+  assert.equal(h.projected.length, 1);
+  assert.equal(h.unprojected.length, 0);
+  assert.deepEqual(commands, []);
+  h.update({ visibilityRequest: { id: 2, ...reference('a') } });
+  await flush();
+  assert.equal(commands.length, 1, 'a new photo selection still moves the camera');
+});
+
+test('a route cancels delayed popup correction even when its request is temporarily absent', async () => {
+  const { h, commands } = createInterruptedVisibilityHarness();
+  h.layoutPopup(220, 200);
+  h.update({ walkingRouteLayer: { type: 'WalkingLayer', props: {} }, visibilityRequest: null });
+  h.advanceTime(500);
+  h.update({ walkingRouteLayer: undefined, visibilityRequest: { id: 1, ...reference('a'), interruptCamera: true } });
+  h.layoutPopup(220, 200);
+  h.advanceTime(500);
+  await flush();
+  assert.equal(h.projected.length, 0);
+  assert.deepEqual(commands, []);
+});
 
 test('a photo selected during flight waits for its expected end and subsequent camera quiet', async () => {
   const { h, commands } = createInterruptedVisibilityHarness();
@@ -581,14 +704,15 @@ for (const cancel of ['gesture', 'selection']) {
   });
 }
 
-test('visibility corrections report their duration before sending the camera command', async () => {
+test('visibility corrections report their duration and destination before sending the camera command', async () => {
   const { h, commands } = createPhotoVisibilityHarness([40, 300]);
   const events = [];
-  h.setCamera({ setCamera: () => events.push('camera') });
-  h.update({ onCameraAnimationStart: (duration) => events.push(duration) });
+  h.setCamera({ setCamera: (command) => events.push(['camera', command.centerCoordinate]) });
+  h.update({ onCameraAnimationStart: (duration, target) => events.push([duration, target.centerCoordinate]) });
   h.layoutPopup(220, 200);
   await flush();
-  assert.deepEqual(events, [350, 'camera']);
+  assert.deepEqual(events.map(([type]) => type), [350, 'camera']);
+  assert.deepEqual([...events[0][1]], [...events[1][1]]);
   assert.equal(commands.length, 0);
 });
 
@@ -1303,12 +1427,14 @@ test('ordinary point and image source callbacks stay identical across committed 
 
 test('selected artwork wins overlapping point presses; an outside hit preserves the ordinary point fallback', async () => {
   const h = createHarness();
+  h.update({ onBrowsePointPress: () => assert.fail('plan artwork and dots never request a browse correction') });
   h.hitRects();
   h.pointPress();
   await flush();
   h.pointPress('c', { x: 111, y: 100 });
   await flush();
   assert.deepEqual(h.selected, [reference('a'), reference('c')]);
+  assert.deepEqual(h.browseSelections, []);
   assert.deepEqual(h.projected, [
     [139, 35],
     [139, 35],
@@ -1482,6 +1608,70 @@ test('browse point selection and blank-map dismissal remain independent of the p
   assert.deepEqual(h.browseSelections, [reference('b')]);
   assert.equal(h.browseClears, 1);
   assert.deepEqual(h.projected, []);
+});
+
+test('browse dots and thumbnails notify the latest committed listener after selection, including repeat taps', () => {
+  const h = createHarness('browse');
+  const press = h.pointHandler;
+  const notifications = [];
+  const listener = (name) => (value) => {
+    assert.deepEqual(plain(h.selectedMapPoint), plain(value), 'the store has already selected this point');
+    notifications.push([name, plain(value)]);
+  };
+  h.update({ onBrowsePointPress: listener('first') });
+  h.pointPress('b');
+  const original = h.selectedMapPoint;
+  const tree = h.update({});
+  const selectedPress = find(tree, 'SelectedMapPointLayer').props.onPress;
+  assert.equal(h.pointHandler, press);
+  assert.equal(h.imageHandler, press);
+  h.render({ onBrowsePointPress: listener('next') });
+  selectedPress(work.points[1], work);
+  assert.equal(h.selectedMapPoint, original, 'a repeat tap preserves the existing selection');
+  h.commit();
+  assert.equal(h.pointHandler, press);
+  assert.equal(h.imageHandler, press);
+  h.imageHandler(work.points[2], work, screenPoint);
+  assert.deepEqual(notifications, [
+    ['first', reference('b')], ['first', reference('b')], ['next', reference('c')],
+  ]);
+  assert.deepEqual(h.browseSelections, [reference('b'), reference('c')]);
+  assert.deepEqual(h.selected, [], 'the plan selection callback is independent');
+  assert.deepEqual(h.projected, [], 'the source event does not project an unmeasured popup');
+});
+
+test('a direct dot press clears the right-hand controls and a repeat tap rechecks the same popup near the edge', async () => {
+  const h = createHarness('browse');
+  const obstacles = [{ x: 340, y: 90, width: 52, height: 176 }];
+  const card = { width: 220, height: 184 };
+  const commands = [];
+  let request;
+  let id = 0;
+  h.setCamera({ setCamera: (command) => commands.push(plain(command)) });
+  h.setMapSize(400, 600);
+  h.update({
+    visibilityObstacles: obstacles,
+    onBrowsePointPress: (point) => { request = { id: ++id, ...point }; },
+  });
+  const covered = [280, 240];
+  h.setProject(async () => covered);
+  h.pointPress('b');
+  h.update({ visibilityRequest: request });
+  h.layoutPopup(card.width, card.height);
+  await flush();
+  assert.equal(commands.length, 1);
+  assertCardFitsAfterCameraMove(commands[0], covered, card, obstacles);
+  const key = h.popupMarker.key;
+
+  const clipped = [378, 120];
+  h.setProject(async () => clipped);
+  h.pointPress('b');
+  h.update({ visibilityRequest: request });
+  await flush();
+  assert.equal(h.popupMarker.key, key);
+  assert.equal(commands.length, 2, 'the measured popup is reused without waiting for another layout');
+  assertCardFitsAfterCameraMove(commands[1], clipped, card, obstacles);
+  assert.deepEqual(h.browseSelections, [reference('b')]);
 });
 
 test('browse blank presses first dismiss an open popup, then open at the next position', async () => {

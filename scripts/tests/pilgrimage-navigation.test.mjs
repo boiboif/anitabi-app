@@ -240,6 +240,28 @@ test('plan navigation separates the in-app preview from direct external walking 
   assert.equal(stopped, 2);
 });
 
+test('the compact point popup keeps walking and external directions independent within its existing row', async () => {
+  const point = { geo: [35.7, 139.7] };
+  const props = { point, compact: true, bare: true, compactSize: 36 };
+  const direct = navigationButton('android', 'googleMaps', undefined, props);
+  assert.equal(direct.tree.type, 'Pressable');
+  let previews = 0;
+  const { tree, opens } = navigationButton('android', 'googleMaps', undefined, {
+    ...props,
+    onPreviewWalk: () => previews++,
+  });
+  assert.equal(tree.props.h, props.compactSize);
+  assert.equal(tree.props.w, 88);
+  const [preview, external] = tree.props.children.filter((item) => item.props.accessibilityRole === 'button');
+  const event = { stopPropagation() {} };
+  preview.props.onPress(event);
+  assert.equal(previews, 1);
+  assert.deepEqual(opens, []);
+  await external.props.onPress(event);
+  assert.equal(previews, 1);
+  assert.deepEqual(opens, [buildWalkingNavigationUrl('googleMaps', point.geo, 'android')]);
+});
+
 test('the external fallback leaves preview only after a successful native launch', async () => {
   let exits = 0;
   const props = { point: { geo: [35.7, 139.7] }, showLabel: true, onOpened: () => exits++ };

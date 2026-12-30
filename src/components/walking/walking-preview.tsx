@@ -1,6 +1,5 @@
 import { ChevronDown, ChevronUp, Flag, ScanLine } from '@/components/icons';
 import MapControlSurface from '@/components/map/map-control-surface';
-import type { PlanMapResolvedPoint } from '@/components/plan/plan-map-point-types';
 import PointImage from '@/components/point/point-image';
 import PointNavigationButton from '@/components/point/point-navigation-button';
 import WalkIcon from '@/components/point/walk-icon';
@@ -9,7 +8,9 @@ import type { WalkingPreview } from '@/hooks/use-walking-preview';
 import { MAP_CONTROL_HIT_SLOP, MAP_CONTROL_LABELED_ICON_SIZE } from '@/lib/constants';
 import { getBangumiTitle } from '@/lib/localized-data';
 import { BLOCK_BUTTON_ICON_SIZE } from '@/lib/ui-sizes';
+import type { Bangumi, Point } from '@/services/types';
 import { WALKING_LIMIT_KM, type WalkingStep } from '@/services/walking-directions';
+import type { TFunction } from 'i18next';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, Alert, FlatList, Linking, Pressable, useWindowDimensions } from 'react-native';
@@ -17,35 +18,51 @@ import type { EdgeInsets } from 'react-native-safe-area-context';
 import { Path, Svg } from 'react-native-svg';
 import { Text, XStack, YStack, useTheme } from 'tamagui';
 
+export type WalkingPoint = {
+  point: Point;
+  bangumi: Bangumi;
+  planIndex?: number;
+};
+
 type Props = {
   preview: WalkingPreview;
-  resolved: PlanMapResolvedPoint;
+  resolved: WalkingPoint;
   title: string;
   insets: EdgeInsets;
   bottom: number;
   onClose: () => void;
+  onStart: () => void;
   onRetry: () => void;
   onStep: (index: number | null) => void;
   onCollapseFocusedStep: () => void;
   onHeightChange: (height: number) => void;
 };
 
-const shadow = {
+export const walkingCardShadow = {
   default: '0 4px 16px rgba(0,0,0,0.22)',
   dark: '0 5px 20px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.1)',
 };
 
-function StepIcon({ step }: { step: WalkingStep }) {
-  const color = useTheme().primary.val;
-  if (step.type === 'arrive') return <Flag size={18} color="primary" />;
-  if (step.type === 'depart') return <WalkIcon size={20} color={color} />;
+export function StepIcon({
+  step,
+  size = 20,
+  inverse = false,
+}: {
+  step: WalkingStep;
+  size?: number;
+  inverse?: boolean;
+}) {
+  const primary = useTheme().primary.val;
+  const color = inverse ? 'white' : primary;
+  if (step.type === 'arrive') return <Flag size={size * 0.9} color={inverse ? 'white' : 'primary'} />;
+  if (step.type === 'depart') return <WalkIcon size={size} color={color} />;
   const turn = step.modifier;
   if (step.type === 'fork' && (turn?.includes('left') || turn?.includes('right'))) {
     const right = turn.includes('right');
     return (
       <Svg
-        width={20}
-        height={20}
+        width={size}
+        height={size}
         viewBox="0 0 24 24"
         fill="none"
         stroke={color}
@@ -66,9 +83,58 @@ function StepIcon({ step }: { step: WalkingStep }) {
           ? 'M6 21V11q0-4 4-4h10m-5-5 5 5-5 5'
           : 'M12 21V3m-6 6 6-6 6 6';
   return (
-    <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Path d={path} stroke={color} strokeWidth={2.3} strokeLinecap="round" strokeLinejoin="round" />
     </Svg>
+  );
+}
+
+export function walkingDuration(t: TFunction, seconds: number) {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return [
+    minutes >= 60 ? t('walking.hours', { value: Math.floor(minutes / 60) }) : '',
+    minutes % 60 ? t('walking.minutes', { value: minutes % 60 }) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function walkingDistance(t: TFunction, meters: number) {
+  return meters < 1000
+    ? t('walking.meters', { value: Math.round(meters) })
+    : t('walking.kilometers', { value: Math.round(meters / 100) / 10 });
+}
+
+export function walkingErrorMessage(t: TFunction, error: Extract<WalkingPreview, { phase: 'error' }>['error']) {
+  if (error === 'services') return t('planDistanceServicesDisabled');
+  if (error === 'unavailable') return t('planDistanceLocationFailed');
+  return t(`walking.${error}`, { limit: WALKING_LIMIT_KM });
+}
+
+export function openWalkingSettings(t: TFunction) {
+  void Linking.openSettings().catch(() =>
+    Alert.alert(t('locationPermissionDenied'), t('allowLocationAccessInSettingsToUseThisFeature')),
+  );
+}
+
+export function WalkingDestination({ resolved, title }: Pick<Props, 'resolved' | 'title'>) {
+  const { t, i18n } = useTranslation();
+  return (
+    <YStack flex={1} minW={0} gap="0-5">
+      <Text fontSize="body" fontWeight="700" color="color-12" numberOfLines={1}>
+        {title}
+      </Text>
+      <XStack items="center" gap="1">
+        <Text fontSize="caption" color="color-10" shrink={1} numberOfLines={1}>
+          {getBangumiTitle(resolved.bangumi, i18n.resolvedLanguage) || t('unknownWork')}
+        </Text>
+        {resolved.planIndex != null && (
+          <Text fontSize="caption" color="color-10">
+            · {t('walking.station', { number: resolved.planIndex + 1 })}
+          </Text>
+        )}
+      </XStack>
+    </YStack>
   );
 }
 
@@ -85,26 +151,15 @@ function RouteDetails({
   const { t } = useTranslation();
   const { route, stepIndex } = preview;
   const StepChevron = expanded ? ChevronDown : ChevronUp;
-  const minutes = Math.max(1, Math.ceil(route.duration / 60));
-  const duration = [
-    minutes >= 60 ? t('walking.hours', { value: Math.floor(minutes / 60) }) : '',
-    minutes % 60 ? t('walking.minutes', { value: minutes % 60 }) : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-  const distance = (meters: number) =>
-    meters < 1000
-      ? t('walking.meters', { value: Math.round(meters) })
-      : t('walking.kilometers', { value: Math.round(meters / 100) / 10 });
   return (
     <>
       <XStack items="center" gap="2">
         <XStack flex={1} flexWrap="wrap" items="center" gap="2">
           <Text fontSize="title" fontWeight="700" color="color-12">
-            {duration}
+            {walkingDuration(t, route.duration)}
           </Text>
           <Text fontSize="footnote" color="color-11">
-            {distance(route.distance)}
+            {walkingDistance(t, route.distance)}
           </Text>
         </XStack>
         <Button
@@ -154,7 +209,7 @@ function RouteDetails({
                 </Text>
                 {item.distance > 0 && (
                   <Text fontSize="caption" color="color-10">
-                    {distance(item.distance)}
+                    {walkingDistance(t, item.distance)}
                   </Text>
                 )}
               </XStack>
@@ -166,20 +221,21 @@ function RouteDetails({
   );
 }
 
-export default function PlanWalkingPreview({
+export default function WalkingPreviewCard({
   preview,
   resolved,
   title,
   insets,
   bottom,
   onClose,
+  onStart,
   onRetry,
   onStep,
   onCollapseFocusedStep,
   onHeightChange,
 }: Props) {
-  const { t, i18n } = useTranslation();
-  const { point, bangumi, planIndex } = resolved;
+  const { t } = useTranslation();
+  const { point, bangumi } = resolved;
   const ready = preview.phase === 'ready';
   const { height } = useWindowDimensions();
   const theme = useTheme();
@@ -187,7 +243,7 @@ export default function PlanWalkingPreview({
   const canNavigate = error && error !== 'invalidCoordinates';
   const left = insets.left + 13;
   const right = insets.right + 13;
-  const maxListHeight = Math.max(76, Math.min(height * 0.32, height - insets.top - bottom - 310));
+  const maxListHeight = Math.max(76, Math.min(height * 0.32, height - insets.top - bottom - 364));
   return (
     <YStack
       position="absolute"
@@ -227,7 +283,7 @@ export default function PlanWalkingPreview({
           </Pressable>
         </YStack>
       )}
-      <YStack bg="background" rounded={16} px="3" py="2-5" gap="2-5" boxShadow={shadow}>
+      <YStack bg="background" rounded={16} px="3" py="2-5" gap="2-5" boxShadow={walkingCardShadow}>
         {!error && (
           <XStack gap="2-5" items="center" accessibilityLiveRegion={ready ? 'none' : 'polite'}>
             {/* Load the destination thumbnail during routing without resizing the loading row. */}
@@ -244,19 +300,7 @@ export default function PlanWalkingPreview({
               previewEnabled={ready}
             />
             {ready ? (
-              <YStack flex={1} minW={0} gap="0-5">
-                <Text fontSize="body" fontWeight="700" color="color-12" numberOfLines={1}>
-                  {title}
-                </Text>
-                <XStack items="center" gap="1">
-                  <Text fontSize="caption" color="color-10" shrink={1} numberOfLines={1}>
-                    {getBangumiTitle(bangumi, i18n.resolvedLanguage) || t('unknownWork')}
-                  </Text>
-                  <Text fontSize="caption" color="color-10">
-                    · {t('walking.station', { number: planIndex + 1 })}
-                  </Text>
-                </XStack>
-              </YStack>
+              <WalkingDestination resolved={resolved} title={title} />
             ) : (
               <>
                 <ActivityIndicator color={theme.primary.val} />
@@ -281,11 +325,7 @@ export default function PlanWalkingPreview({
               {title}
             </Text>
             <Text fontSize="footnote" color="color-11" accessibilityRole="alert">
-              {error === 'services'
-                ? t('planDistanceServicesDisabled')
-                : error === 'unavailable'
-                  ? t('planDistanceLocationFailed')
-                  : t(`walking.${error}`, { limit: WALKING_LIMIT_KM })}
+              {walkingErrorMessage(t, error)}
             </Text>
             {canNavigate && (
               <XStack gap="2" items="center" flexWrap="wrap" justify="flex-end">
@@ -296,11 +336,7 @@ export default function PlanWalkingPreview({
                     variant="quiet"
                     fontSize="footnote"
                     color="primary"
-                    onPress={() =>
-                      void Linking.openSettings().catch(() =>
-                        Alert.alert(t('locationPermissionDenied'), t('allowLocationAccessInSettingsToUseThisFeature')),
-                      )
-                    }
+                    onPress={() => openWalkingSettings(t)}
                   >
                     {t('planDistanceOpenSettings')}
                   </Button>
@@ -315,12 +351,24 @@ export default function PlanWalkingPreview({
           </>
         )}
         {preview.phase === 'ready' && (
-          <RouteDetails
-            preview={preview}
-            onStep={onStep}
-            onCollapseFocusedStep={onCollapseFocusedStep}
-            maxListHeight={maxListHeight}
-          />
+          <>
+            <RouteDetails
+              preview={preview}
+              onStep={onStep}
+              onCollapseFocusedStep={onCollapseFocusedStep}
+              maxListHeight={maxListHeight}
+            />
+            <Button
+              size="lg"
+              bg="primary"
+              color="white"
+              fontWeight="600"
+              icon={<WalkIcon size={21} color="white" />}
+              onPress={onStart}
+            >
+              {t('walking.start')}
+            </Button>
+          </>
         )}
       </YStack>
     </YStack>

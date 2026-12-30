@@ -7,7 +7,7 @@ import {
   type WalkingRouteErrorCode,
 } from '@/services/walking-directions';
 import type { MapCoordinate } from '@/utils/map-viewport';
-import { useIsFocused, usePreventRemove } from 'expo-router';
+import { useIsFocused } from 'expo-router';
 import { useLayoutEffect, useRef, useState } from 'react';
 
 type OriginError = Extract<WalkingOriginResult, { error: string }>['error'];
@@ -24,14 +24,13 @@ export type WalkingPreview =
   { phase: 'loading' } | { phase: 'error'; error: PreviewError } | ({ phase: 'ready' } & PreviewRoute);
 
 type Options = {
-  planId: string;
+  planId?: string;
   pointKey?: string;
   destination?: readonly [number, number];
   language: string;
-  getWalkingOrigin: (signal: AbortSignal) => Promise<WalkingOriginResult>;
 };
 
-export function useWalkingPreview({ planId, pointKey, destination, language, getWalkingOrigin }: Options) {
+export function useWalkingPreview({ planId, pointKey, destination, language }: Options) {
   const focused = useIsFocused();
   const key = focused && pointKey ? JSON.stringify([planId, pointKey, destination, language]) : null;
   const [session, setSession] = useState<({ key: string } & WalkingPreview) | null>(null);
@@ -39,6 +38,14 @@ export function useWalkingPreview({ planId, pointKey, destination, language, get
   // A point can keep its ID while a map-data refresh changes its coordinates.
   if (session && session.key !== key) setSession(null);
   const preview = session?.key === key ? session : null;
+  const currentPreview = useRef(preview);
+
+  useLayoutEffect(() => {
+    currentPreview.current = preview;
+    return () => {
+      currentPreview.current = null;
+    };
+  }, [preview]);
 
   useLayoutEffect(() => {
     return () => {
@@ -48,14 +55,16 @@ export function useWalkingPreview({ planId, pointKey, destination, language, get
   }, [key]);
 
   function close() {
+    // The external map or a native end-confirmation dialog can outlive this trip.
+    if (!preview || currentPreview.current !== preview) return false;
+    currentPreview.current = null;
     pending.current?.abort();
     pending.current = null;
     setSession(null);
+    return true;
   }
 
-  usePreventRemove(!!preview, close);
-
-  async function request() {
+  async function request(getWalkingOrigin: (signal: AbortSignal) => Promise<WalkingOriginResult>) {
     if (!key || pending.current) return;
     if (!isValidGeo(destination, 'point')) {
       setSession({ key, phase: 'error', error: 'invalidCoordinates' });
