@@ -2,7 +2,7 @@
 
 Read the exact versioned docs at https://docs.expo.dev/versions/v58.0.0/ before writing any code.
 
-Some official Expo skills still describe SDK 57 APIs. When they conflict with SDK 58 documentation, follow the versioned documentation; see `docs/development/expo-sdk-58-migration.md` for known differences.
+The official Expo skills include older Router examples and SDK 59 migration steps. Follow the SDK 58 documentation for this app. Import `NativeTabs` from `expo-router/native-tabs` and `useIsFocused` and `usePreventRemove` from `expo-router`. See `docs/development/expo-sdk-58-migration.md` for known differences.
 
 ## Fixes, History, and Design Intent
 
