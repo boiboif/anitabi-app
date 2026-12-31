@@ -454,6 +454,7 @@ export default function PlanMapScreen() {
             planPointImageDensityZoomThreshold={LARGE_PLAN_IMAGE_DENSITY_ZOOM_THRESHOLD}
             locationPuckActive={isLocationPuckActive && preview?.phase !== 'ready'}
             locationPuckRevision={locationPuckRevision}
+            androidPuckCoordinate={walking.locate.androidPuckCoordinate}
             scaleBarPosition={{
               left: 14,
               bottom: (preview && routeFooter ? cardBottom + routeFooter : bottomOverlayHeight) + 12,

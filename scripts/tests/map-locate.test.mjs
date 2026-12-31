@@ -26,6 +26,7 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
   const displacements = [];
   const systemReads = [];
   const systemWatches = [];
+  const frameworkWatches = [];
   const puckStates = [];
   const config = { permission: granted, requestedPermission: granted, cachedLocation: null };
   let cursor = 0;
@@ -99,6 +100,14 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
     '@boiboif/react-native-toast': { Toast: { show: (message) => alerts.push([message]) } },
     '@rnmapbox/maps': { locationManager },
     '@/store/use-map-data': { useMapData: { getState: () => ({ status: 'ready' }) } },
+    '@/services/android-framework-location': {
+      startAndroidFrameworkLocation(emit, fail) {
+        // Keep queued callbacks callable after removal to exercise stale sessions.
+        const watch = { emit, fail, removals: 0 };
+        frameworkWatches.push(watch);
+        return () => { watch.removals++; };
+      },
+    },
     'expo-location': {
       Accuracy: { Balanced: 3, High: 4, Highest: 5 },
       getLastKnownPositionAsync: async (options) => {
@@ -168,6 +177,7 @@ function createHarness({ trackCamera = false, requestOnFocus, platform = 'androi
     displacements,
     systemReads,
     systemWatches,
+    frameworkWatches,
     timeouts,
     intervals,
     appListeners,
@@ -210,14 +220,27 @@ test('walking guidance suspends the map location manager and restores it on exit
   const h = createHarness({ requestOnFocus: false });
   await h.flush();
   assert.equal(h.locationListeners.size, 1);
+  const walk = h.result.getWalkingOrigin(new AbortController().signal);
+  await h.flush();
+  const [framework] = h.frameworkWatches;
+  framework.emit(fix());
+  assert.deepEqual(Array.from((await walk).origin), [35, 139]);
   await h.suspend(true);
+  assert.equal(framework.removals, 1);
+  assert.equal(h.result.androidPuckCoordinate, undefined);
+  assert.equal(h.intervals.size, 0);
   assert.equal(h.locationListeners.size, 0);
   assert.equal(h.appListeners.size, 0);
   assert.equal(h.result.isLocationPuckActive, false);
   await h.suspend(false);
+  framework.emit(fix(36, 140));
+  await h.flush();
+  assert.equal(h.result.hasFreshLocation(), false);
+  assert.equal(h.result.androidPuckCoordinate, undefined);
   assert.equal(h.locationListeners.size, 1);
   assert.equal(h.result.isLocationPuckActive, true);
   assert.equal(h.requests, 0);
+  h.unmount();
 });
 
 test('locate reports each camera animation immediately before issuing it', async () => {
@@ -326,7 +349,7 @@ for (const source of ['Mapbox live', 'Android cache', 'Android live']) {
     await h.flush();
     assert.equal(h.cameraMoves[0]?.centerCoordinate[0], 140);
     assert.equal(await locate, true);
-    assert.equal(h.result.hasFreshLocation(), source === 'Mapbox live', 'only Mapbox supplies the native follow position');
+    assert.equal(h.result.hasFreshLocation(), source === 'Mapbox live', 'a one-shot Expo fix cannot drive followPuck');
     assert.equal(h.result.isLocating, false);
     assert.equal(h.timeouts.size, 0);
     assert.equal(watch.removals, 1);
@@ -339,6 +362,109 @@ for (const source of ['Mapbox live', 'Android cache', 'Android live']) {
     h.unmount();
   });
 }
+
+for (const map of ['home', 'plan']) {
+  test(`the ${map} map locates and keeps updating the puck when both Google-backed providers stall`, async () => {
+    const h = createHarness({ requestOnFocus: map === 'home' });
+    const stalled = deferred();
+    h.config.getCachedLocation = () => stalled.promise;
+    h.config.getSystemLocation = () => stalled.promise;
+    const now = Date.now();
+    h.config.now = now;
+    await h.flush();
+    const locate = h.result.handleLocate();
+    await h.flush();
+    assert.equal(h.result.isLocating, true);
+    assert.equal(h.frameworkWatches.length, 1);
+    const [framework] = h.frameworkWatches;
+    framework.emit(fix(35, 139, now - 16_000));
+    framework.emit(fix(0, 0, now));
+    await h.flush();
+    assert.equal(h.result.androidPuckCoordinate, undefined);
+    assert.equal(h.cameraMoves.length, 0);
+
+    framework.emit(fix(36, 140, now));
+    await h.flush();
+    assert.equal(await locate, true);
+    assert.equal(h.result.isLocating, false);
+    assert.equal(h.systemWatches[0].removals, 1);
+    assert.equal(h.timeouts.size, 0);
+    assert.deepEqual(Array.from(h.cameraMoves[0].centerCoordinate), [140, 36]);
+    assert.deepEqual(Array.from(h.result.androidPuckCoordinate), [140, 36]);
+    assert.equal(h.result.hasFreshLocation(), true);
+
+    h.config.now += 2_000;
+    framework.emit(fix(37, 141, h.config.now));
+    stalled.resolve(fix(35, 139, now - 1000));
+    await h.flush();
+    assert.deepEqual(Array.from(h.result.androidPuckCoordinate), [141, 37]);
+    assert.equal(framework.removals, 0, 'an older native fix must not reclaim the puck');
+    const walk = await h.result.getWalkingOrigin(new AbortController().signal);
+    assert.deepEqual(Array.from(walk.origin), [37, 141]);
+    assert.equal(h.frameworkWatches.length, 1);
+    assert.equal(h.systemReads.length, 1, 'the fresh puck already supplies the walking origin');
+    assert.equal(h.cameraMoves.length, 1, 'updates after centering only move the puck');
+    assert.equal(h.alerts.length, 0);
+    h.unmount();
+    assert.equal(framework.removals, 1);
+  });
+}
+
+test('a silent map gets a framework puck until Mapbox resumes with a fresh fix', async () => {
+  const h = createHarness();
+  h.config.now = Date.now();
+  await h.flush();
+  const [watchdog] = h.intervals.values();
+  h.emitLocation(fix(35, 139, h.config.now));
+  watchdog.fire();
+  assert.equal(h.frameworkWatches.length, 0);
+  h.config.now += 30_000;
+  watchdog.fire();
+  const [framework] = h.frameworkWatches;
+  framework.emit(fix(36, 140, h.config.now));
+  watchdog.fire();
+  await h.flush();
+  assert.equal(h.frameworkWatches.length, 1);
+  assert.deepEqual(Array.from(h.result.androidPuckCoordinate), [140, 36]);
+  assert.equal(h.cameraMoves.length, 0);
+
+  h.config.now += 1000;
+  h.emitLocation(fix(37, 141, h.config.now));
+  assert.equal(framework.removals, 1);
+  framework.emit(fix(38, 142, h.config.now));
+  await h.flush();
+  assert.equal(h.result.androidPuckCoordinate, undefined);
+  assert.equal(h.result.isLocationPuckActive, true);
+  assert.equal(await h.result.handleLocate(), true);
+  assert.deepEqual(Array.from(h.cameraMoves[0].centerCoordinate), [141, 37]);
+  assert.equal(h.frameworkWatches.length, 1);
+  h.unmount();
+});
+
+test('framework failure leaves the Expo locate intact and the next watch can restore the puck', async () => {
+  const h = createHarness();
+  h.config.now = Date.now();
+  await h.flush();
+  const locate = h.result.handleLocate();
+  await h.flush();
+  const [failed] = h.frameworkWatches;
+  failed.fail();
+  h.systemWatches[0].emit(fix(36, 140, h.config.now));
+  assert.equal(await locate, true);
+  assert.equal(failed.removals, 1);
+  assert.equal(h.result.hasFreshLocation(), false);
+
+  h.config.now += 30_000;
+  h.intervals.forEach(({ fire }) => fire());
+  assert.equal(h.frameworkWatches.length, 2);
+  h.frameworkWatches[1].emit(fix(37, 141, h.config.now));
+  failed.emit(fix(38, 142, h.config.now));
+  await h.flush();
+  assert.deepEqual(Array.from(h.result.androidPuckCoordinate), [141, 37]);
+  assert.equal(h.cameraMoves.length, 1);
+  assert.equal(h.alerts.length, 0);
+  h.unmount();
+});
 
 test('a locate times out after 10 seconds even if both cache reads stall, then accepts a retry', async () => {
   const h = createHarness();
@@ -393,8 +519,10 @@ test('a canceled locate removes a late Android subscription and ignores its earl
   await h.flush();
   assert.equal(watch.removals, 1);
   watch.emit(fix());
+  h.frameworkWatches[0].emit(fix(36, 140));
   await h.flush();
   assert.equal(h.cameraMoves.length, 0);
+  assert.deepEqual(Array.from(h.result.androidPuckCoordinate), [140, 36], 'canceling a flight keeps the puck live');
   assert.equal(h.alerts.length, 0);
   h.unmount();
 });
@@ -486,11 +614,15 @@ for (const stale of [false, true]) {
     assert.equal(await locate, stale, 'only the provisional flight could have succeeded');
     assert.equal(h.result.isLocating, false);
     assert.equal(h.systemWatches[0].removals, 1);
+    assert.equal(h.frameworkWatches[0].removals, 1);
     assert.equal(h.timeouts.size, 0);
     system.resolve(fix(36, 140));
     h.systemWatches[0].emit(fix(37, 141));
     await h.flush();
     h.appState('active');
+    h.frameworkWatches[0].emit(fix(37, 141));
+    await h.flush();
+    assert.equal(h.result.androidPuckCoordinate, undefined);
     h.emitLocation(fix(38, 142));
     await h.flush();
     assert.equal(h.cameraMoves.length, stale ? 1 : 0);
@@ -507,6 +639,8 @@ test('leaving the screen invalidates an in-flight location request', async () =>
   const locate = h.result.handleLocate();
   await h.flush();
   h.unmount();
+  assert.equal(h.frameworkWatches[0].removals, 1);
+  h.frameworkWatches[0].emit(fix(36, 140));
   pending.resolve(fix());
   await locate;
   assert.equal(h.cameraMoves.length, 0);
@@ -546,6 +680,7 @@ test('repeated locate taps with granted permission never reopen the permission A
   assert.equal(h.cameraMoves.length, 3);
   assert.equal(h.systemReads.length, 0);
   assert.equal(h.systemWatches.length, 0);
+  assert.equal(h.frameworkWatches.length, 0);
   assert.ok(h.puckStates.every(([active, value]) => active && value === revision));
   h.unmount();
 });
@@ -771,9 +906,71 @@ test('a walk skips coarse, missing and invalid accuracy until a 50 m fix arrives
   h.unmount();
 });
 
-test('a walk with only a weak live fix reports weakAccuracy after the normal timeout', async () => {
+test('a walk waits for an accurate framework fix even if Mapbox resumes with a weak fix', async () => {
+  const h = createHarness();
+  h.config.now = Date.now();
+  await h.flush();
+  const walk = h.result.getWalkingOrigin(new AbortController().signal);
+  await h.flush();
+  const [framework] = h.frameworkWatches;
+  framework.emit(fix(35, 139, h.config.now - 16_000, 10));
+  framework.emit(fix(35, 139, h.config.now - 1000, 51));
+  h.emitLocation(fix(36, 140, h.config.now, 100));
+  await h.flush();
+  assert.equal(h.timeouts.size, 1);
+  assert.equal(framework.removals, 0);
+  h.config.now += 1000;
+  framework.emit(fix(37, 141, h.config.now, 50));
+  assert.deepEqual(Array.from((await walk).origin), [37, 141]);
+  assert.equal(h.timeouts.size, 0);
+  assert.equal(h.cameraMoves.length, 0);
+  h.unmount();
+});
+
+test('a newer weak puck does not hide a precise Mapbox fix from a pending or subsequent walk', async () => {
+  const h = createHarness();
+  const now = Date.now();
+  h.config.now = now;
+  await h.flush();
+  const walk = h.result.getWalkingOrigin(new AbortController().signal);
+  await h.flush();
+  const [framework] = h.frameworkWatches;
+  framework.emit(fix(35, 139, now, 100));
+  h.emitLocation(fix(36, 140, now - 1000, 10));
+  await h.flush();
+  assert.deepEqual(Array.from((await walk).origin), [36, 140]);
+  const again = await h.result.getWalkingOrigin(new AbortController().signal);
+  assert.deepEqual(Array.from(again.origin), [36, 140]);
+  assert.deepEqual(Array.from(h.result.androidPuckCoordinate), [139, 35]);
+  assert.equal(framework.removals, 0);
+  assert.equal(h.cameraMoves.length, 0);
+  h.unmount();
+});
+
+test('a weak framework fix can center the map but cannot supply a walking origin', async () => {
+  const h = createHarness();
+  await h.flush();
+  const locate = h.result.handleLocate();
+  await h.flush();
+  h.frameworkWatches[0].emit(fix(35, 139, Date.now(), 100));
+  assert.equal(await locate, true);
+  const walk = h.result.getWalkingOrigin(new AbortController().signal);
+  await h.flush();
+  assert.equal(h.frameworkWatches.length, 1);
+  h.timeouts.forEach(({ fire }) => fire());
+  assert.equal((await walk).error, 'weakAccuracy');
+  assert.equal(h.cameraMoves.length, 1);
+  h.unmount();
+});
+
+test('iOS uses only Mapbox when locating and when waiting for an accurate walking origin', async () => {
   const h = createHarness({ platform: 'ios' });
   await h.flush();
+  h.intervals.forEach(({ fire }) => fire());
+  const locate = h.result.handleLocate();
+  await h.flush();
+  h.emitLocation(fix(35, 139, Date.now(), 51));
+  assert.equal(await locate, true);
   const walk = h.result.getWalkingOrigin(new AbortController().signal);
   await h.flush();
   h.emitLocation(fix(35, 139, Date.now(), 51));
@@ -783,6 +980,8 @@ test('a walk with only a weak live fix reports weakAccuracy after the normal tim
   assert.equal((await walk).error, 'weakAccuracy');
   assert.equal(h.systemReads.length, 0);
   assert.equal(h.timeouts.size, 0);
+  assert.equal(h.systemWatches.length, 0);
+  assert.equal(h.frameworkWatches.length, 0);
   h.unmount();
 });
 
@@ -874,6 +1073,7 @@ test('permission denial and disabled services are distinct walk errors without l
   assert.equal((await h.result.getWalkingOrigin(signal)).error, 'services');
   assert.equal(h.alerts.length, 0);
   assert.equal(h.locationListeners.size, 0);
+  assert.equal(h.frameworkWatches.length, 0);
   h.unmount();
 });
 

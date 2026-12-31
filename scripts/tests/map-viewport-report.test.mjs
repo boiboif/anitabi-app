@@ -10,7 +10,7 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 
 // Exercise the real reporting callbacks; native layout and map projection are supplied by the fixture.
-function createHarness(platform = 'android', mode = 'plan') {
+function createHarness(platform = 'android', mode = 'plan', watchWalkingHeading) {
   const reports = [];
   const reads = [];
   let pending;
@@ -60,15 +60,22 @@ function createHarness(platform = 'android', mode = 'plan') {
     'react-i18next': { useTranslation: () => ({ i18n: { resolvedLanguage: 'zh-CN' } }) },
     '@/i18n': { resolveLanguageTag: () => 'zh-CN' },
     '@/lib/map-styles': { MAP_STYLES: [{ url: 'fixture', key: 'streets' }] },
+    '@/services/walking-heading': { watchWalkingHeading },
     '@/store/use-map-browse': { useMapBrowse: (selector) => selector({ filteredBangumiId: null }) },
     '@/store/use-map-bangumi-filter': { useMapBangumiFilter: (selector) => selector({ selectedBangumiIds: [] }) },
     tamagui: { YStack: 'YStack', useTheme: () => ({ primary: { val: '#000' } }) },
     '@/components/map/map-marker-selection': { MapMarkerSelectionContext: { Provider: 'Provider' } },
-    '@rnmapbox/maps': { MapView: 'MapView', Camera: 'Camera', LocationPuck: 'LocationPuck', Viewport: 'Viewport' },
+    '@rnmapbox/maps': {
+      MapView: 'MapView',
+      Camera: 'Camera',
+      LocationPuck: 'LocationPuck',
+      CustomLocationProvider: 'CustomLocationProvider',
+      Viewport: 'Viewport',
+    },
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, { module, exports: module.exports, require: (name) => modules[name] ?? {} });
-  function render() {
+  function render(props = {}) {
     cursor = 0;
     return module.exports.default({
       insets: { top: 0, bottom: 0, left: 0, right: 0 },
@@ -77,6 +84,7 @@ function createHarness(platform = 'android', mode = 'plan') {
       mode,
       locationViewportRef: mode === 'plan' ? undefined : { current: null },
       onCameraChange: (next) => reports.push(next),
+      ...props,
     }).props.children;
   }
   const map = render();
@@ -93,6 +101,22 @@ function createHarness(platform = 'android', mode = 'plan') {
     reports,
     reads,
     render,
+    mountProvider(element) {
+      const start = cursor;
+      let unmount;
+      const ignoreEffect = react.useEffect;
+      react.useEffect = (effect) => { unmount = effect(); };
+      const initial = element.type(element.props);
+      react.useEffect = ignoreEffect;
+      return {
+        initial,
+        unmount,
+        update() {
+          cursor = start;
+          return element.type(element.props);
+        },
+      };
+    },
     focus: () => { focused = true; },
     setProject: (next) => {
       project = next;
@@ -116,6 +140,41 @@ function createHarness(platform = 'android', mode = 'plan') {
 }
 
 for (const mode of ['browse', 'plan']) {
+  test(`Android ${mode} attaches the framework provider only alongside its visible native puck`, () => {
+    let onHeading;
+    let stopped = false;
+    const h = createHarness('android', mode, (receive) => {
+      onHeading = receive;
+      return () => { stopped = true; };
+    });
+    const coordinate = [139, 35];
+    const props = { androidPuckCoordinate: coordinate };
+    const children = h.render(props).props.children;
+    const puck = children.findIndex((child) => child?.type === 'LocationPuck');
+    const provider = children.find((child) => child?.props?.coordinate === coordinate);
+    assert.ok(puck >= 0);
+    assert.ok(provider);
+    assert.ok(children.indexOf(provider) > puck);
+    const mounted = h.mountProvider(provider);
+    assert.equal(mounted.initial.type, 'CustomLocationProvider');
+    assert.equal(mounted.initial.props.coordinate, coordinate);
+    assert.equal(mounted.initial.props.heading, undefined);
+    onHeading({ degrees: 72, accuracy: 2 });
+    assert.equal(mounted.update().props.heading, 72);
+    mounted.unmount();
+    assert.ok(stopped);
+    const hasProvider = (options) => h.render(options).props.children.some((child) => child?.type === provider.type);
+    assert.equal(hasProvider({ ...props, locationPuckActive: false }), false, 'guidance owns the position');
+    assert.equal(hasProvider({}), false, 'recovery releases the custom provider');
+    h.blur();
+    h.focus();
+    assert.equal(hasProvider(props), false, 'wait for native reattachment');
+    h.render(props).props.onDidFinishRenderingFrameFully();
+    assert.equal(hasProvider(props), true);
+    const ios = createHarness('ios', mode).render(props);
+    assert.equal(ios.props.children.some((child) => child?.props?.coordinate === coordinate), false);
+  });
+
   test(`Android ${mode} waits for the first focused render before restoring puck and follow`, () => {
     const h = createHarness('android', mode);
     const layers = () => h.render().props.children.map((child) => child?.type);

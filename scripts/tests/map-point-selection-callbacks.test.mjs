@@ -185,6 +185,7 @@ function createHarness(mode = 'plan') {
       prefetchPlaceSprite: () => {},
     },
     '@/services/map-text-color': { prefetchMapStyle: () => {} },
+    '@/services/walking-heading': { watchWalkingHeading: () => () => {} },
     '@/utils/nearby-points': { findNearbyPoints: (...args) => { nearbySearches.push(args); return nearbyCandidates; } },
     '@/utils/map-popup-visibility': visibilityModule.exports,
     '@/utils/plan-point-distances': { isValidCoordinate: (lat, lon) => Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 },

@@ -444,6 +444,7 @@ export default function HomeScreen() {
         showPointImageMarkers={showPointImageMarkers}
         locationPuckActive={isLocationPuckActive && preview?.phase !== 'ready'}
         locationPuckRevision={locationPuckRevision}
+        androidPuckCoordinate={walking.locate.androidPuckCoordinate}
         locationViewportRef={locationViewportRef}
         onLocationFollowInterrupted={handleFollowInterrupted}
         onCameraChange={preview ? undefined : handleCameraChange}

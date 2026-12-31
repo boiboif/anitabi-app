@@ -17,6 +17,7 @@ import { observeAdministrativeRegion } from '@/services/administrative-region';
 import { prefetchMapStyle } from '@/services/map-text-color';
 import { prefetchPlaceSprite, preparePlaceIcon } from '@/services/nearby-place-sprite';
 import type { Bangumi } from '@/services/types';
+import { watchWalkingHeading } from '@/services/walking-heading';
 import { useMapBangumiFilter } from '@/store/use-map-bangumi-filter';
 import { useMapData } from '@/store/use-map-data';
 import type { MapCoordinate, MapViewportState } from '@/utils/map-viewport';
@@ -26,6 +27,7 @@ import { getPopupAdjustment, type MapScreenRect } from '@/utils/map-popup-visibi
 import { isValidCoordinate } from '@/utils/plan-point-distances';
 import {
   Camera,
+  CustomLocationProvider,
   FillExtrusionLayer,
   Images,
   LocationPuck,
@@ -94,6 +96,7 @@ type Props = {
   onMapPress?: () => void;
   locationPuckActive?: boolean;
   locationPuckRevision?: number;
+  androidPuckCoordinate?: MapCoordinate;
   locationViewportRef?: RefObject<Viewport | null>;
   onLocationFollowInterrupted?: () => void;
   scaleBarPosition?: ScaleBarPosition;
@@ -151,6 +154,16 @@ const BUILDING_COLORS: Partial<Record<(typeof MAP_STYLES)[number]['key'], string
   satellite: '#C9C2B8',
 };
 
+// Supply the same native puck and follow viewport while the Google provider is silent.
+// Keep compass updates local and release the sensor when this map gives up the puck.
+function AndroidPuckProvider({ coordinate }: { coordinate: MapCoordinate }) {
+  const [heading, setHeading] = useState<number>();
+  useEffect(() => watchWalkingHeading((sample) => {
+    if (sample) setHeading(sample.degrees);
+  }), []);
+  return <CustomLocationProvider coordinate={coordinate} heading={heading} />;
+}
+
 function Map3DBuildings({ styleIndex }: { styleIndex: number }) {
   const mapStyle = MAP_STYLES[styleIndex];
   const color = BUILDING_COLORS[mapStyle.key] ?? '#C8C2BB';
@@ -206,6 +219,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
     onMapPress,
     locationPuckActive = true,
     locationPuckRevision = 0,
+    androidPuckCoordinate,
     locationViewportRef,
     onLocationFollowInterrupted,
     scaleBarPosition,
@@ -224,6 +238,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
   const [bounds, setBounds] = useState<Bounds | null>(null);
   const [loadedStyleIndex, setLoadedStyleIndex] = useState<number | null>(null);
   const [waitingForMapFrame, setWaitingForMapFrame] = useState(false);
+  const showLocationPuck = locationPuckActive && !waitingForMapFrame;
   const loadedStyleIndexRef = useRef<number | null>(null);
   const styleRevisionRef = useRef(0);
   const navigation = useNavigation();
@@ -989,7 +1004,7 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
             </YStack>
           </MapboxImage>
         </Images>
-        {locationPuckActive && !waitingForMapFrame && (
+        {showLocationPuck && (
           <LocationPuck
             key={`location-puck-${locationPuckRevision}`}
             visible
@@ -998,6 +1013,9 @@ const MapContainer = forwardRef<Camera, Props>(function MapContainer(
             puckBearingEnabled
             pulsing={{ isEnabled: true, color: LOCATION_PUCK_COLOR }}
           />
+        )}
+        {showLocationPuck && androidPuckCoordinate && Platform.OS === 'android' && (
+          <AndroidPuckProvider coordinate={androidPuckCoordinate} />
         )}
         {show3DBuildings && <Map3DBuildings styleIndex={styleIndex} />}
         {/* Register the plan's ordering anchor before the layers that use it as belowLayerID. */}
